@@ -85,6 +85,7 @@ def digest(path, dev, ino, size, modified, changed):
 MODEL = r'(CC_(?:SMALL_FP8|SILVER_AARDWOLD)(?:_OPTIMIZED)?)'
 SERVING = re.compile(MODEL + r' serving; ')
 REQUEST = re.compile(r'network ' + MODEL + r' (?:at start |\((?:menu|hotkey|dlssnr-amd.ini)\))')
+CACHE_HIT = re.compile(r'runtime cache hit: \d+x\d+, \d+ built, \d+ live features(?:, history started afresh)?')
 WINDOW = re.compile(r'last \d+ s: (\d{1,20}) evaluations ran NR, \d+ passed the frame through \(([^)]*)\)')
 FRAMES = re.compile(r'frames: (\d{1,20}) enhanced, (\d{1,20}) declined;')
 SWITCH = re.compile(r'RenoDX-style option: NR (on|off) \(')
@@ -99,6 +100,8 @@ def evidence(data, mode, fresh, previous_size=None):
     arriving between two recent polls; an unrelated append is not a heartbeat.
     """
     initialized = active = model = None
+    served = set()
+    pending = None
     matching = disabled = False
     last_frames = None
     report_end = 0
@@ -109,6 +112,8 @@ def evidence(data, mode, fresh, previous_size=None):
             continue
         line = raw[5:].rstrip(b'\r\n').decode('utf-8', 'replace')
         if HEADER.match(line):
+            served.clear()
+            pending = None
             disabled = False
             matching = line.startswith('ReShade') == (mode == 'ReShade')
             initialized = active = model = last_frames = None
@@ -117,18 +122,32 @@ def evidence(data, mode, fresh, previous_size=None):
             continue
         if line.startswith(('session:', "the game's device is being destroyed; closing the session",
                             'Vulkan model: the game destroys', 'std::terminate:')):
+            served.clear()
+            pending = None
             initialized = active = False
             model = last_frames = None
         elif line.startswith('session root '):
+            served.clear()
+            pending = None
             initialized = active = model = last_frames = None
         elif match := SERVING.match(line):
             initialized, model = True, match[1]
+            served.add(model)
+            pending = None
         elif match := REQUEST.match(line):
-            # The old network can keep running during a build. A request
-            # (including a cache switch) does not identify the new runtime.
-            if model != match[1]:
+            # The previous network can keep running while a switch is pending.
+            pending = match[1]
+            if model != pending:
                 model = None
-        elif line.startswith(('network built at ', 'runtime cache hit: ')):
+        elif CACHE_HIT.fullmatch(line):
+            # Linux select_runtime only logs a hit for e.net == net_want.
+            # In the managed single-layer setup, pair that confirmation with
+            # the last switch and a named runtime from this session only.
+            initialized = True
+            if pending in served:
+                model = pending
+            pending = None
+        elif line.startswith('network built at '):
             initialized = True
         elif match := SWITCH.match(line):
             disabled = match[1] == 'off'

@@ -42,6 +42,40 @@ class LogTests(unittest.TestCase):
         self.assertEqual(evidence(data + ADDON, 'OptiScaler', True), {'reason': 'no-log'})
         self.assertFalse(evidence(data + b'[nr] session: 200 evaluations ran NR, 4 passed the frame through\n', 'OptiScaler', True)['initialized'])
 
+    def test_resident_model_reselected_without_a_second_build(self):
+        # Linux Session::Impl::select_runtime logs a hit, not another 'serving'.
+        hit = b'[nr] runtime cache hit: 1280x720, 2 built, 1 live features'
+        for mode, header in [('OptiScaler', ASI), ('ReShade', ADDON)]:
+            for source in (b'menu', b'hotkey', b'dlssnr-amd.ini'):
+                with self.subTest(mode=mode, source=source):
+                    def state(data):
+                        return evidence(header + data, mode, True)
+
+                    a, b = b'CC_SMALL_FP8_OPTIMIZED', b'CC_SILVER_AARDWOLD'
+                    first = SERVING + RUN
+                    second = first + b'[nr] network ' + b + b' (menu)\n' + SERVING.replace(a, b) + RUN
+                    self.assertEqual(state(first)['model'], a.decode())
+                    self.assertEqual(state(second)['model'], b.decode())
+                    pending = second + b'[nr] network ' + a + b' (' + source + b')\n'
+                    self.assertIsNone(state(pending + RUN)['model'])  # old model can still run
+                    self.assertIsNone(state(pending + hit + b'\n')['active'])
+                    for suffix in (b'\n', b', history started afresh\r\n'):
+                        restored = state(pending + hit + suffix + RUN * 4)
+                        self.assertEqual(restored['model'], a.decode())
+                        self.assertTrue(restored['active'])
+
+    def test_cache_hit_needs_matching_session_evidence(self):
+        hit = b'[nr] runtime cache hit: 1280x720, 2 built, 1 live features\n'
+        request = b'[nr] network CC_SMALL_FP8_OPTIMIZED (menu)\n'
+        other = b'[nr] network CC_SILVER_AARDWOLD (hotkey)\n'
+        for prefix in (request, SERVING + other, SERVING + other + ASI + request,
+                       SERVING + b'[nr] session root Z:\\Game\n' + request,
+                       SERVING + other + request + b'[nr] session: 300 evaluations ran NR\n'):
+            with self.subTest(prefix=prefix):
+                self.assertIsNone(evidence(ASI + prefix + hit + RUN, 'OptiScaler', True)['model'])
+        pending = ASI + SERVING + other + request
+        self.assertIsNone(evidence(pending + b'[nr] runtime cache hit: 1280x720\n' + RUN, 'OptiScaler', True)['model'])
+
     def test_reshade_cumulative_not_lifetime_positive(self):
         def frames(ok, bad):
             return f'[nr] frames: {ok} enhanced, {bad} declined; 4.12 ms on the GPU (network 3.80, route 0.32)\r\n'.encode()
