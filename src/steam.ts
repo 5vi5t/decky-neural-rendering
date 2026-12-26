@@ -69,6 +69,12 @@ async function readOptions(id: number, shortcut: boolean, expected?: string) {
   }
 }
 
+async function writeOptions(id: number, shortcut: boolean, value: string) {
+  if (shortcut) await SteamClient.Apps.SetShortcutLaunchOptions(id, value);
+  else await SteamClient.Apps.SetAppLaunchOptions(id, value);
+  await readOptions(id, shortcut, value);
+}
+
 export async function configureLaunch(appid: string, installing: boolean, desired = launchOption, game?: Game): Promise<string> {
   const shortcut = appid.startsWith("shortcut-");
   const id = Number(shortcut ? appid.split("-")[2] : appid);
@@ -78,17 +84,21 @@ export async function configureLaunch(appid: string, installing: boolean, desire
     // Never overwrite a wrapper's arguments or edit a different Steam account.
     if (shortcut && (!game?.shortcut || game.account !== accountId())) return fallback;
     const current = await readOptions(id, shortcut);
+    const owned = localStorage.getItem(key);
+    let next = desired;
     if (installing) {
       if (current === desired) return "Steam launch options already set.";
-      if (current !== "" && current !== localStorage.getItem(key)) return `Existing options kept. Merge manually: ${desired}`;
-    } else if (!current || localStorage.getItem(key) !== current) {
-      localStorage.removeItem(key);
-      return "Steam launch options left unchanged.";
+      if (current !== "" && current !== owned) return `Existing options kept. Merge manually: ${desired}`;
+    } else {
+      const args = owned ? gameArgs(current, owned) : undefined;
+      if (args === undefined) {
+        localStorage.removeItem(key);
+        return "Steam launch options left unchanged.";
+      }
+      // Keep Steam's placeholder when the user added arguments after it.
+      next = args.trim() ? `%command%${args}` : "";
     }
-    const next = installing ? desired : "";
-    if (shortcut) SteamClient.Apps.SetShortcutLaunchOptions(id, next);
-    else SteamClient.Apps.SetAppLaunchOptions(id, next);
-    await readOptions(id, shortcut, next);
+    await writeOptions(id, shortcut, next);
     if (installing) localStorage.setItem(key, next);
     else localStorage.removeItem(key);
     return installing ? "Steam launch options set." : "Steam launch options restored.";
@@ -131,20 +141,15 @@ export async function reconnect<T>(game: Game, previous: string, desired: string
     }
     next += args;
   }
-  async function write(value: string) {
-    if (shortcut) await SteamClient.Apps.SetShortcutLaunchOptions(id, value);
-    else await SteamClient.Apps.SetAppLaunchOptions(id, value);
-    await readOptions(id, shortcut, value);
-  }
   try {
-    await write(next);
+    await writeOptions(id, shortcut, next);
     // Never claim ownership of appended arguments: removal must leave them alone.
     localStorage.setItem(key, desired);
     return {result: await deploy(), launch: "Steam launch options updated."};
   } catch (error) {
     try {
       const now = await readOptions(id, shortcut);
-      if (now === next) await write(current);
+      if (now === next) await writeOptions(id, shortcut, current);
       else if (now !== current) throw new Error("Options changed externally");
       if (owned) localStorage.setItem(key, owned);
       else localStorage.removeItem(key);

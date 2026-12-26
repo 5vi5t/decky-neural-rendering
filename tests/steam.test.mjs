@@ -114,8 +114,8 @@ test('shortcut: leave pre-existing options and subsequent user edits intact', as
   await configureLaunch(shortcutId, true, launchOption, direct);
   edit(`${launchOption} -fullscreen`);
   assert.match(await configureLaunch(shortcutId, true, launchOption, direct), /Existing options kept/);
-  assert.match(await configureLaunch(shortcutId, false, undefined, direct), /left unchanged/);
-  assert.deepEqual(writes, [[3300000000, launchOption]]);
+  assert.match(await configureLaunch(shortcutId, false, undefined, direct), /restored/);
+  assert.deepEqual(writes, [[3300000000, launchOption], [3300000000, '%command% -fullscreen']]);
 });
 
 test('shortcut: prefer Steam’s current field, only fall back when it is missing', async () => {
@@ -176,8 +176,28 @@ test('reconnect migrates only the owned Steam line, retaining game arguments eve
   assert.equal(localStorage.getItem('dnr.launch.42'), launchOption);
   await reconnect(game, launchOption, int4, async () => 'ok');
   assert.deepEqual(writes.at(-1), [42, int4 + args]);
-  await configureLaunch('42', false);
-  assert.equal(writes.length, 4, 'removal must never clear user arguments');
+  assert.match(await configureLaunch('42', false), /restored/);
+  assert.deepEqual(writes.at(-1), [42, '%command%' + args]);
+  assert.equal(localStorage.getItem('dnr.launch.42'), undefined);
+});
+
+test('disconnect leaves unowned, wrapped and ambiguous Steam commands untouched', async () => {
+  for (const [current, owned] of [[`${int4} -windowed`, null], [`${int4} -windowed`, launchOption],
+    [`env ${int4} -windowed`, int4], [`${int4}extra`, int4], [`${int4} && echo done`, int4],
+    [`${launchOption} %command%`, launchOption], [`${int4} | tee log`, int4]]) {
+    const writes = client(current);
+    if (owned) localStorage.setItem('dnr.launch.42', owned);
+    assert.match(await configureLaunch('42', false), /left unchanged/);
+    assert.deepEqual(writes, []);
+  }
+});
+
+test('disconnect does not report success or release ownership when Steam rejects the edit', async () => {
+  client(`${int4} -windowed`);
+  localStorage.setItem('dnr.launch.42', int4);
+  SteamClient.Apps.SetAppLaunchOptions = async () => { throw Error('rejected'); };
+  assert.match(await configureLaunch('42', false), /Check your Steam launch options/);
+  assert.equal(localStorage.getItem('dnr.launch.42'), int4);
 });
 
 test('reconnect blocks ambiguous or unowned layer commands until manually merged', async () => {
