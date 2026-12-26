@@ -519,7 +519,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         main.verify_update(ZIP, VERSION)
         with zipfile.ZipFile(ZIP) as archive:
             self.assertFalse(any(name.endswith(('.dll', '.bin', '.asi')) for name in archive.namelist()))
-            for path in ('dist/index.js', 'engines.json', 'main.py', 'py_modules/dnr.py', 'py_modules/dnr_library.py', 'LICENSE'):
+            for path in ('dist/index.js', 'engines.json', 'main.py', 'py_modules/dnr.py', 'py_modules/dnr_library.py', 'py_modules/dnr_runtime.py', 'LICENSE'):
                 self.assertEqual(archive.read('decky-neural-rendering/' + path), (ROOT / path).read_bytes())
             self.assertIn(b'bit-bot-bit', archive.read('decky-neural-rendering/LICENSE'))
 

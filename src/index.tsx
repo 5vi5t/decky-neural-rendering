@@ -78,6 +78,64 @@ function autoDefault() {
 }
 const useVisible = useQuickAccessVisible ?? (() => true);
 
+type Sample = {
+  game?: boolean; host?: boolean; initialized?: boolean | null; active?: boolean | null;
+  model?: keyof typeof models | null; reason: string; other?: string; candidate?: string;
+};
+const inspectGame = callable<[string], Sample>("runtime_status");
+const explanations: Record<string, string> = {
+  "no-exe": "Steam sees the app, not necessarily this EXE. Check Binaries/Win64/…-Shipping.exe or process permissions.",
+  ambiguous: "Multiple copies of the game. Keep one open to check its session.",
+  "no-host": "Local dxgi.dll not seen. Check the EXE and Proton options below, then restart.",
+  "no-addon": "Proxy loaded; NR plug-in not seen yet. Enter gameplay and check the host menu.",
+  changed: "Loaded file differs from the installed copy. Check for another mod.",
+  "no-log": "No matching session in dlssnr-amd.log. Check logging and resume play.",
+  waiting: "Waiting for a runtime report. Resume gameplay for 15 seconds, then reopen.",
+  inactive: "Last report: off or bypassed. Check the in-game feed and NR switch.",
+  report: "Recent engine report, not a check of the final image.",
+  error: "Runtime check unavailable. Retrying…"
+};
+
+function Session({ appid, installed }: { appid: string; installed?: Status["manifest"] }) {
+  const [sample, setSample] = useState<Sample>();
+  const [steam, setSteam] = useState<boolean>();
+  useEffect(() => {
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      let result: Sample | undefined;
+      try { if (installed) result = await within(inspectGame(appid), 5); }
+      catch { result = { reason: "error" }; }
+      if (closed) return;
+      const id = Number(appid.split("-").pop());
+      const running = runningIds(Router).ids.has(id);
+      let known = false;
+      try { known = Array.isArray(Router?.RunningApps); } catch { /* Older Steam */ }
+      setSteam(running || known ? running : undefined);
+      setSample(result);
+      timer = setTimeout(poll, 3000);
+    }
+    void poll();
+    return () => { closed = true; clearTimeout(timer); };
+  }, [appid, installed]);
+  const stopped = steam === false && !sample?.game && sample?.reason === "no-exe";
+  const state = (value?: boolean | null) => value ? "Yes" : value === false || stopped ? "No" : "Unknown";
+  const game = sample?.game ? "Yes · EXE" : steam ? "Yes · Steam" : state(steam);
+  return <Note>
+    <strong>{`Game running: ${game}`}</strong>
+    {installed && <>
+      <br />{`${installed.mode} loaded: ${state(sample?.host)}`}
+      <br />{`DLSSNR-AMD initialized: ${state(sample?.initialized)}`}
+      <br /><strong>{`Neural Rendering active: ${state(sample?.active)}`}</strong>
+      <br />{`Runtime model: ${sample?.model ? models[sample.model] : stopped ? "—" : "Unknown"}`}
+      <br /><small>{sample?.other ? `Different EXE running: ${sample.other}. The connected EXE may be a launcher. Close the game, remove this connection and select the running EXE when reconnecting.` :
+        stopped ? "Start the game to check this installation." : !sample ? "Checking session…" :
+        sample.reason === "no-exe" && !steam ? "Game EXE not detected." : explanations[sample.reason]}</small>
+      {sample?.candidate && <><br /><small>{`Also on disk (not confirmed running): ${sample.candidate}`}</small></>}
+    </>}
+  </Note>;
+}
+
 function Content() {
   const visible = useVisible();
   const [auto, setAuto] = useState(autoDefault);
@@ -381,6 +439,7 @@ function Content() {
         rgOptions={[{label: "Choose game", data: ""}, ...games.map(g => ({ label: g.account ? `Non-Steam · ${g.name}` : g.name, data: g.appid }))]}
         selectedOption={appid} onChange={({data}) => void run("Scanning game…", () => select(data))} /></Row>}
       <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Refreshing…", refresh)}>Refresh library</ButtonItem></Row>
+      {visible && game && status && <Session key={appid} appid={appid} installed={installed} />}
       {game && status && !installed && <>
         {game.account ? <>
           {target && <Note>{target.exe}</Note>}
@@ -403,6 +462,7 @@ function Content() {
       {installed && <>
         <Note>{installed.mode} · {installed.engine}</Note>
         <Note>{installed.exe}</Note>
+        <Note>Expected Proton options: {installed.launch}<br />DXGI loads the host only. {installed.mode === "OptiScaler" ? "Enable DLSS, FSR or XeSS in-game." : "Use DirectX 10–12 and check Home → Add-ons."}</Note>
         {!!status?.missing && <Note>Missing files: {status.missing}. Remove and reconnect.</Note>}
         {showConnect && connect}
         <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Checking launch options…", async () => notify(await configureLaunch(appid, true, installed.launch, game)))}>Configure Steam launch</ButtonItem></Row>

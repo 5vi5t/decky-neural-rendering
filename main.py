@@ -19,9 +19,9 @@ from typing import Any
 
 import decky
 try:  # Loader adds py_modules to sys.path.
-    import dnr, dnr_library
+    import dnr, dnr_library, dnr_runtime
 except ModuleNotFoundError:  # Source checkout.
-    from py_modules import dnr, dnr_library
+    from py_modules import dnr, dnr_library, dnr_runtime
 
 INI, sha256, verified_copy = dnr.INI, dnr.sha256, dnr.verified_copy
 
@@ -162,6 +162,7 @@ def verify_update(path: Path, version: str) -> None:
                 or json.loads(archive.read(prefix + "package.json"))["version"] != version
                 or prefix + "py_modules/dnr.py" not in names or prefix + "engines.json" not in names
                 or prefix + "py_modules/dnr_library.py" not in names
+                or prefix + "py_modules/dnr_runtime.py" not in names
                 or prefix + "dist/index.js" not in names or prefix + "main.py" not in names
                 or archive.testzip() is not None):
             raise ValueError("Incomplete or mismatched plugin update")
@@ -245,6 +246,7 @@ class Plugin:
         self._engine_job = None
         self._picked = {}
         self._switches = {}
+        self._monitor = dnr_runtime.Monitor()
 
     def _root(self) -> Path:
         return Path(decky.DECKY_PLUGIN_DIR).resolve()
@@ -507,6 +509,12 @@ class Plugin:
     async def get_status(self, appid):
         async with self._lock:
             return await asyncio.to_thread(self._status, appid)
+
+    async def runtime_status(self, appid):
+        # Do not queue polls behind a lengthy network install. Manifest
+        # replacement is atomic and this check is read-only.
+        record = self._installed(appid)
+        return await asyncio.to_thread(self._monitor.inspect, record)
 
     async def live_status(self, appid):
         async with self._lock:

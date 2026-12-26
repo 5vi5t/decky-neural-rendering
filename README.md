@@ -30,6 +30,17 @@ Direct Windows shortcuts use their EXE. For a launcher, script or a different ga
 
 Both hosts run the same neural engine with one RenoDX-style layer. To change route remove and reconnect; the saved game profile survives.
 
+### Runtime status and Proton
+
+In **Game**, select a connected title. The panel checks locally every three seconds while visible. Play for 15 seconds, then reopen it. The game can stop presenting while the menu is open.
+
+- **Game running** distinguishes Steam's app ID (which can include a launcher) from a mapped game EXE. For Steam games attached at the root, a second EXE in `[project/]Binaries/Win64` is labeled separately as **on disk** or **running**. Only if the latter is the game, exit it, remove the old connection, select that EXE and reconnect. Do not change Steam's own executable. No files are moved automatically.
+- **OptiScaler / ReShade loaded** checks the connected `dxgi.dll` in that process against the install record. A different proxy, or a DLL sitting on disk, cannot confirm it. The NR plug-in (`.asi` or `.addon32/64`) is checked separately.
+- **DLSSNR-AMD initialized** needs runtime evidence such as a built network, not just plug-in startup. **Runtime model** is the network reported as serving, not the profile selection. A switch may briefly leave it unknown.
+- **Neural Rendering active** needs a recent positive evaluation window with `running now` or increasing ReShade enhanced-frame counts. A toggle alone cannot confirm activity. The panel does not measure final pixels or intensity. After 25 seconds without fresh evidence, a positive becomes **Unknown**. Missing process access, disabled logging, a session header outside the last MiB of `dlssnr-amd.log`, or a build without these messages can also leave fields unknown.
+
+For **0.1.2-alpha-hotfix**, `WINEDLLOVERRIDES="dxgi=n,b" %command%` is the [upstream launch line](https://gitlab.com/mochizuki0323/DLSSNR-AMD/-/blob/v0.1.2-alpha-hotfix/linux/package/install.sh#L568) for **both** routes installed here. `n,b` prefers the native proxy, then falls back to Wine's built-in DLL. It does not force a game to import DXGI or activate NR. Put the files next to the rendering EXE. Check for conflicting overrides and restart after changing options. No extra INT4 layer is required on this version. Games that never load DXGI need a different route, not more overrides for files this plugin didn't install. Upstream specifies RADV/Mesa 26.2+ and tested GE-Proton 11-11.
+
 ### Playing and checking the switch
 
 **Game → Auto-select running game** is on by default and remembered on this device. Opening the panel selects the main Steam app, or the only matching running game (including saved non-Steam shortcuts). If the match is ambiguous, select manually. A manual selection lasts for this opening; unsaved edits block switching. Auto-selection never connects or changes a game by itself.

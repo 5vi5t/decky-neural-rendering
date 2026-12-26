@@ -23,6 +23,8 @@ test('Built QAM: open, manual override, edits, OFF/ON, live feedback and persist
   t.mock.timers.enable({apis: ['setTimeout']});
   const saved = [], store = new Map();
   let visible = true, state = 'unconfirmed', value = '1';
+  let sample = {game: true, host: true, initialized: true, active: true, model: 'CC_SILVER_AARDWOLD', reason: 'report'};
+  let polls = 0;
   const router = {MainRunningApp: {appid: '42'}};
   const rpc = {
     list_games: () => ({games}),
@@ -35,6 +37,7 @@ test('Built QAM: open, manual override, edits, OFF/ON, live feedback and persist
       return {settings};
     },
     live_status: () => saved.length ? {requested: value, state} : null,
+    runtime_status: () => { polls++; return sample; },
   };
   const api = {_version: 2, callable: name => async (...args) => rpc[name](...args),
     useQuickAccessVisible: () => visible, toaster: {toast() {}}};
@@ -58,6 +61,22 @@ test('Built QAM: open, manual override, edits, OFF/ON, live feedback and persist
   const auto = 'Auto-select running game', nr = 'Neural rendering';
   await mount();
   assert.equal(selected(), '42');
+  const panel = () => JSON.stringify(tree.toJSON());
+  for (const text of ['Game running: Yes · EXE', 'OptiScaler loaded: Yes', 'DLSSNR-AMD initialized: Yes',
+    'Neural Rendering active: Yes', 'Runtime model: Silver Aardwold']) assert.ok(panel().includes(text), text);
+  sample = {game: true, reason: 'other-exe', other: 'Project/Binaries/Win64/Project-Win64-Shipping.exe'};
+  await act(async () => t.mock.timers.tick(3100));
+  assert.match(panel(), /Different EXE running: Project/);
+  assert.match(panel(), /Neural Rendering active: Unknown/);
+  assert.doesNotMatch(panel(), /Runtime model: Silver/);
+  await show(false);
+  const count = polls;
+  await act(async () => t.mock.timers.tick(6000));
+  assert.equal(polls, count);
+  sample = {reason: 'no-exe'};
+  await show(true);
+  assert.match(panel(), /Game running: Yes · Steam/);
+  assert.match(panel(), /OptiScaler loaded: Unknown/);
   await change('Steam & non-Steam games', {data: '43'});
   assert.equal(selected(), '43');
   await show(false); await show(true);
