@@ -25,6 +25,31 @@ export function visibleGames(games: Game[]) {
   });
 }
 
+type RunningApp = { appid: string | number };
+type Apps = { MainRunningApp?: RunningApp; RunningApps?: RunningApp[] };
+
+// Steam may return signed 32-bit shortcut IDs. Match only visible library
+// entries; a shortcut ID alone does not distinguish different accounts.
+export function runningIds(router?: Apps) {
+  const ids = new Set<number>();
+  let main = 0;
+  try { main = Number(router?.MainRunningApp?.appid) >>> 0; } catch { /* Older client */ }
+  if (main) ids.add(main);
+  try {
+    for (const app of router?.RunningApps ?? []) ids.add(Number(app.appid) >>> 0);
+  } catch { /* MainRunningApp may still work. */ }
+  return {main, ids};
+}
+
+export function runningGame(games: Game[], router?: Apps) {
+  const {main, ids} = runningIds(router);
+  const id = (g: Game) => Number(g.appid.split("-").pop());
+  const matches = games.filter(g => id(g) && ids.has(id(g)));
+  const primary = matches.filter(g => id(g) === main);
+  const choices = primary.length ? primary : matches;
+  return choices.length === 1 ? choices[0].appid : "";
+}
+
 async function readOptions(id: number, shortcut: boolean, expected?: string) {
   let subscription: { unregister(): void } | undefined;
   let timer: ReturnType<typeof setTimeout>;

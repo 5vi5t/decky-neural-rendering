@@ -7,8 +7,10 @@ import json
 import os
 import re
 import shutil
+import stat
 import struct
 import tempfile
+import time
 import urllib.error
 import uuid
 import zipfile
@@ -200,6 +202,41 @@ def require_closed(appid, exe):
             continue  # Exited or inaccessible process.
 
 
+def log_position(folder):
+    try:
+        info = (folder / 'dlssnr-amd.log').lstat()
+        if stat.S_ISREG(info.st_mode):
+            return info.st_dev, info.st_ino, info.st_size
+    except OSError:
+        pass
+    return None
+
+
+def switch_event(folder, position, requested):
+    # NrToggle::frame logs *transitions*, not initial state. Never treat a
+    # previous launch, a hotkey override, or an INI write as an acknowledgement.
+    if position is None:
+        return 'no-log'
+    try:
+        path = game_path(folder, 'dlssnr-amd.log')
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as log:
+            info = os.fstat(log.fileno())
+            if (not stat.S_ISREG(info.st_mode) or position[:2] != (info.st_dev, info.st_ino)
+                    or info.st_size < position[2]):
+                return 'no-log'
+            log.seek(max(position[2], info.st_size - 65536))
+            data = log.read(65536)
+    except (OSError, ValueError):
+        return 'no-log'
+    events = re.findall(rb'^\[nr\] RenoDX-style option: NR (on|off) \(([^\r\n]*)\)\r?\n', data, re.M)
+    if not events:
+        return 'unconfirmed'
+    state, source = events[-1]
+    if source != b'[RenoDX] NeuralUplift' or (state == b'on') != (requested == '1'):
+        return 'override'
+    return 'confirmed'
+
+
 class Plugin:
     def __init__(self):
         self._lock = asyncio.Lock()
@@ -207,6 +244,7 @@ class Plugin:
         self._engine_task = None
         self._engine_job = None
         self._picked = {}
+        self._switches = {}
 
     def _root(self) -> Path:
         return Path(decky.DECKY_PLUGIN_DIR).resolve()
@@ -426,6 +464,7 @@ class Plugin:
                 raise ValueError("No managed installation exists for this game")
             result = await asyncio.to_thread(self._remove_files, manifest)
             self._manifest_path(appid).unlink()
+            self._switches.pop(appid, None)
             return result
 
     def _report(self, stage, percent):
@@ -457,12 +496,26 @@ class Plugin:
             return {'installed': False, 'targets': self._targets(self._game(appid)), 'settings': settings}
         folder = Path(record['directory'])
         missing = [e['path'] for e in record['files'] if not game_path(folder, e['path']).is_file()]
+        ini = game_path(folder, INI)
+        if ini.is_file():
+            switch = dnr.neural_switch(ini.read_text(encoding='utf-8', errors='replace'))
+            if switch is not None:
+                settings['NeuralUplift'] = switch
         return {'installed': True, 'manifest': {k: v for k, v in record.items() if k != 'files'},
                 'missing': len(missing), 'settings': settings}
 
     async def get_status(self, appid):
         async with self._lock:
             return await asyncio.to_thread(self._status, appid)
+
+    async def live_status(self, appid):
+        async with self._lock:
+            last = self._switches.get(appid)
+            if not last or time.monotonic() - last[0] > 120:
+                return None
+            _, folder, position, requested, changed = last
+            state = await asyncio.to_thread(switch_event, folder, position, requested) if changed else 'unchanged'
+            return {'requested': requested, 'state': state}
 
     def _save(self, appid, changes):
         record = self._installed(appid)
@@ -474,11 +527,23 @@ class Plugin:
         entry = next(item for item in record['files'] if item['path'] == INI)
         managed = sha256(ini) == entry['sha256']
         before = ini.read_bytes()
-        new = dnr.render(before.decode('utf-8'), settings, record['layers'])
+        old_stamp = ini.stat().st_mtime_ns
+        text = before.decode('utf-8')
+        prior = dnr.neural_switch(text)
+        if changes is not None and 'NeuralUplift' not in changes and prior is not None:
+            settings['NeuralUplift'] = prior
+        requested = settings['NeuralUplift']
+        new = dnr.render(text, settings, record['layers'])
         path = self._profile_path(appid)
         with atomic_file(ini) as temp:
             temp.write_text(new, encoding='utf-8')
+            # Both readers compare Windows FILETIME (100 ns), not contents.
+            if temp.stat().st_mtime_ns // 100 == old_stamp // 100:
+                os.utime(temp, ns=(temp.stat().st_atime_ns, old_stamp + 2_000_000_000))
+            position = log_position(ini.parent)
         try:
+            if dnr.neural_switch(ini.read_text(encoding='utf-8')) != requested:
+                raise ValueError('Neural rendering INI readback failed')
             with atomic_file(path) as save:
                 save.write_text(json.dumps(settings))
             if managed:
@@ -490,6 +555,7 @@ class Plugin:
             with atomic_file(path) as temp:
                 temp.write_text(json.dumps(previous))
             raise
+        self._switches[appid] = (time.monotonic(), ini.parent, position, requested, prior != requested)
         return {'settings': settings}
 
     async def save_settings(self, appid, settings):
@@ -565,6 +631,7 @@ class Plugin:
             for rel in reversed(changed):
                 restore(rollback / rel, game_path(directory, rel))
             raise
+        self._switches.pop(appid, None)
         self._report('Complete', 100)
         return {'message': f"Connected · {info['mode']} · {info['engine']}.", 'launch': info['launch']}
 

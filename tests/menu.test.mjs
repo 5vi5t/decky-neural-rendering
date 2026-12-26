@@ -69,7 +69,7 @@ test('QAM: global install and update without games, then connect a shortcut and 
   };
   vertical();
   const games = 'Steam & non-Steam games';
-  assert.equal(tree.root.findAllByType('ToggleField').length, 0);
+  assert.equal(field('Auto-select running game').checked, true);
   assert.equal(tree.root.findAllByType('DropdownItem').length, 0);
   rpc.list_games = () => { throw new Error('library unavailable'); };
   await click('Refresh library');

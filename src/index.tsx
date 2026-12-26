@@ -1,8 +1,8 @@
 import { Router, ButtonItem, DropdownItem, PanelSection, PanelSectionRow as Row, SliderField, ToggleField, staticClasses } from "@decky/ui";
-import { callable, definePlugin, FileSelectionType, openFilePicker, toaster } from "@decky/api";
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { callable, definePlugin, FileSelectionType, openFilePicker, toaster, useQuickAccessVisible } from "@decky/api";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { FaWandMagicSparkles } from "react-icons/fa6";
-import { configureLaunch, promptUpdate, visibleGames, type Game, type Update } from "./steam";
+import { configureLaunch, promptUpdate, runningGame, runningIds, visibleGames, type Game, type Update } from "./steam";
 
 const title = "Decky Neural Rendering";
 const models = {
@@ -26,6 +26,8 @@ const attachGame = callable<[string, string, string, boolean, string], Installed
 const remove = callable<[string], { message: string; preserved: string[] }>("remove");
 const pickExe = callable<[string, string], Status>("pick_exe");
 const getStatus = callable<[string], Status>("get_status");
+type Live = { requested: string; state: "confirmed" | "override" | "no-log" | "unconfirmed" | "unchanged" };
+const liveStatus = callable<[string], Live | null>("live_status");
 const saveSettings = callable<[string, Settings], { settings: Settings }>("save_settings");
 const resetProfile = callable<[string], { settings: Settings }>("reset_profile");
 const checkUpdate = callable<[], Release>("check_update");
@@ -70,7 +72,17 @@ function reason(e: unknown) {
   return (e instanceof Error ? e.message || e.name : typeof e === "string" ? e : "").trim() || "No response from Decky.";
 }
 
+const autoKey = "dnr.autoSelect";
+function autoDefault() {
+  try { return localStorage.getItem(autoKey) !== "0"; } catch { return true; }
+}
+const useVisible = useQuickAccessVisible ?? (() => true);
+
 function Content() {
+  const visible = useVisible();
+  const [auto, setAuto] = useState(autoDefault);
+  const opened = useRef(false);
+  const [live, setLive] = useState("");
   const [runtime, setRuntime] = useState<Engine>({current: "", home: "", version: "", engines: []});
   const [games, setGames] = useState<Game[]>([]);
   const [libraryNote, setLibraryNote] = useState("Reading Steam library…");
@@ -159,7 +171,7 @@ function Content() {
     setAppid(id); setStatus(undefined); setExe(""); setReplace(false);
     setMode("Auto"); setSettings({});
     if (!id) return;
-    const next = await getStatus(id);
+    const next = await within(getStatus(id), 30);
     setStatus(next); setSettings(next.settings); setExe(next.targets?.[0]?.exe ?? "");
   }
   async function refresh() {
@@ -168,7 +180,10 @@ function Content() {
       const result = visibleGames((await within(listGames(), 30)).games);
       setGames(result);
       setLibraryNote(result.length ? "" : "No games found.");
-      if (appid) await select(result.some(g => g.appid === appid) ? appid : "");
+      opened.current = false;
+      if (appid && (!auto || !runningGame(result, Router))) {
+        await select(result.some(g => g.appid === appid) ? appid : "");
+      }
     } catch (e) { setLibraryNote(`Library unavailable: ${String(e)}`); }
   }
   function receive(next: Job | null) {
@@ -227,12 +242,50 @@ function Content() {
     const next = await within(checkEngine(), 35);
     setUpgrade(next); setEngineNote(next.message || "Engine check returned no result.");
   }
+  // alwaysRender keeps Content mounted when the QAM closes. Resolve once per
+  // opening, not on every render: manual choices and dirty edits must win.
+  useEffect(() => {
+    if (!visible || !auto) { opened.current = false; return; }
+    if (opened.current || !games.length || busy) return;
+    opened.current = true;
+    if (dirty) return;
+    const id = runningGame(games, Router);
+    if (id) void run("Reading running game…", () => select(id));
+  }, [visible, auto, games, busy, dirty]);
+
   function running() {
-    const id = Number(appid.split("-").pop());
-    try {
-      return Router?.RunningApps?.some(app => Number(app.appid) === id) || Number(Router?.MainRunningApp?.appid) === id;
-    } catch { return false; } // Backend also checks Proton processes before writing.
+    return runningIds(Router).ids.has(Number(appid.split("-").pop()));
   }
+  // Giving focus back to the game can be necessary for it to present a
+  // frame. Check again on reopen, even if the save outlived this component.
+  useEffect(() => {
+    setLive("");
+    if (!visible || !installed || !running()) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async (retry: boolean) => {
+      try {
+        const result = await within(liveStatus(appid), 5);
+        if (cancelled || !result || result.requested !== status?.settings.NeuralUplift) return;
+        const value = result.requested === "1" ? "ON" : "OFF";
+        if (retry && (result.state === "unconfirmed" || result.state === "no-log")) {
+          setLive(`Saved NR ${value}. Waiting for the engine…`);
+          timer = setTimeout(() => void check(false), 2300);
+          return;
+        }
+        const notes = {
+          confirmed: `Engine confirmed NR ${value} switch. This does not verify image output.`,
+          override: "In-game override detected. Check NR Control or F6, then switch again.",
+          unchanged: `INI already ${value}. No switch expected. F6 can override this for the session.`,
+          "no-log": "No engine log. Check game EXE and Steam launch options, then restart the game.",
+          unconfirmed: "Switch not confirmed. Resume gameplay for a few seconds, then reopen. Check the game EXE and launch options."
+        };
+        setLive(notes[result.state]);
+      } catch { if (!cancelled) setLive("Cannot check the engine log."); }
+    };
+    void check(true);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [visible, appid, status]);
   async function apply() {
     if (!canAttach) return;
     if (running()) return notify("Close the game, then try again.");
@@ -257,7 +310,9 @@ function Content() {
   async function save(reset: boolean) {
     const result = reset ? await resetProfile(appid) : await saveSettings(appid, settings);
     setStatus(current => current && { ...current, settings: result.settings });
-    setSettings(result.settings); notify(reset ? "Game profile reset." : "Profile applied to dlssnr-amd.ini.");
+    setSettings(result.settings);
+    const value = result.settings.NeuralUplift === "1" ? "ON" : "OFF";
+    notify(`${reset ? "Reset" : "Saved"} · NR ${value} in dlssnr-amd.ini. ${running() ? "Resume gameplay to apply." : "Applies at launch."}`);
   }
   const change = (key: string, value: string) => setSettings(old => {
     const next = { ...old, [key]: value };
@@ -314,6 +369,12 @@ function Content() {
       </>}
     </PanelSection>
     <PanelSection title="Game">
+      <Row><ToggleField {...stacked} label="Auto-select running game" disabled={blocked} checked={auto}
+        onChange={on => {
+          setAuto(on);
+          try { localStorage.setItem(autoKey, on ? "1" : "0"); }
+          catch { notify("Auto-select changed for this session only."); }
+        }} /></Row>
       {libraryNote && <Note>{libraryNote}</Note>}
       {dirty && <Note>Apply or discard edits before switching games.</Note>}
       {!!games.length && <Row><DropdownItem {...stacked} label="Steam & non-Steam games" disabled={blocked}
@@ -341,6 +402,7 @@ function Content() {
       </>}
       {installed && <>
         <Note>{installed.mode} · {installed.engine}</Note>
+        <Note>{installed.exe}</Note>
         {!!status?.missing && <Note>Missing files: {status.missing}. Remove and reconnect.</Note>}
         {showConnect && connect}
         <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Checking launch options…", async () => notify(await configureLaunch(appid, true, installed.launch, game)))}>Configure Steam launch</ButtonItem></Row>
@@ -350,7 +412,7 @@ function Content() {
     </PanelSection>
     {installed && <>
       <PanelSection title="Game profile">
-        <Note>{installed.mode === "OptiScaler" ? "Enable an in-game upscaler. End: NR Control." : "Home: ReShade Add-ons."} Save to apply live.</Note>
+        <Note>{installed.mode === "OptiScaler" ? "Enable an in-game upscaler. End: NR Control." : "Home: ReShade Add-ons."} Save, then resume gameplay for 2 seconds. ON enables Compare → Apply NR.</Note>
         {toggle("NeuralUplift", "Neural rendering")}
         {choice("Model", "Model", models)}
         {installed.layers && settings.Model.endsWith("_OPTIMIZED") ? choice("ModelQuality", "Model Quality",
@@ -368,6 +430,8 @@ function Content() {
         {toggle("FixedNoisePattern", "Fixed Noise Pattern")}{toggle("InputHistory", "Input History")}
         {toggle("History16", "16-bit History")}{slider("FrameBlending", "Frame Blending", 1)}
         {saveButton}
+        {!dirty && live && <Note>{live}</Note>}
+        {settings.NeuralUplift === "1" && Number(settings.Intensity) === 0 && <Note>Intensity is zero. Raise it to see the effect.</Note>}
         {dirty && <Row><ButtonItem {...stacked} disabled={busy} onClick={() => setSettings(status!.settings)}>Discard edits</ButtonItem></Row>}
         <Row><ButtonItem {...stacked} disabled={busy} onClick={() => void run("Resetting…", () => save(true))}>Reset profile</ButtonItem></Row>
       </PanelSection>

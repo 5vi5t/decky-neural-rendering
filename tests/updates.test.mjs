@@ -22,7 +22,7 @@ test('Plugin updates: inline progress, results, errors and Decky confirmation', 
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   globalThis.SP_REACT = React;
   globalThis.SP_JSX = jsx;
-  globalThis.DFL = {staticClasses: {}, PanelSection: 'section', PanelSectionRow: 'row', ButtonItem: 'button'};
+  globalThis.DFL = {staticClasses: {}, PanelSection: 'section', PanelSectionRow: 'row', ToggleField: 'ToggleField', ButtonItem: 'button'};
   const plugin = (await import('../dist/index.js')).default();
   let tree;
   await act(async () => { tree = create(plugin.content); });

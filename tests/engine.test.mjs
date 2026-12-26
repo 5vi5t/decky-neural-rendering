@@ -27,7 +27,7 @@ test('QAM: engine recovery and separate plugin update status', async t => {
   globalThis.SP_REACT = React;
   globalThis.SP_JSX = jsx;
   const disabled = [];
-  globalThis.DFL = {staticClasses: {}, PanelSection: 'section', PanelSectionRow: 'row',
+  globalThis.DFL = {staticClasses: {}, PanelSection: 'section', PanelSectionRow: 'row', ToggleField: 'ToggleField',
     ButtonItem: 'button', DropdownItem: props => {
       disabled.push(props.disabled);
       return React.createElement('dropdown', props);

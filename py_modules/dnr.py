@@ -49,6 +49,22 @@ def profile(saved, changes):
     return result
 
 
+def neural_switch(text):
+    # Read the installed file, not Decky's profile: NR Control can edit it.
+    section = ''
+    for line in text.splitlines():
+        line = line.partition(';')[0].partition('#')[0].strip().casefold()
+        if line.startswith('['):
+            section = line[1:].partition(']')[0].strip()
+        key, sep, value = line.partition('=')
+        if section == 'renodx' and sep and key.strip() == 'neuraluplift':
+            if value.strip() in ('0', 'false', 'off', 'no'):
+                return '0'
+            if value.strip() in ('1', 'true', 'on', 'yes'):
+                return '1'
+    return None
+
+
 def render(text, p, layers):
     # Both routes use the upstream single RenoDX layer. Never change [DlssNr]
     # or global Enabled keys by accident. Skin linked = -1 as in PengVIn.
@@ -78,6 +94,10 @@ def render(text, p, layers):
                 raise ValueError('Multi-layer INI: switch back to one standard layer first')
         key, sep, _ = line.partition('=')
         pair = section, key.strip().casefold()
+        # Compare → Apply NR can discard the result even with NeuralUplift on.
+        # Older templates have no [Inspect]; keep their layout unchanged.
+        if sep and pair == ('inspect', 'applymodel') and p['NeuralUplift'] == '1':
+            lines[i] = 'ApplyModel = true\n'
         if sep and pair in pending:
             if pair in seen:
                 raise ValueError(f'Duplicate key: {key}')

@@ -349,6 +349,55 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('NRSkinStructure = -1', self.ini.read_text())
         self.assertIn('History Precision = 16', self.ini.read_text())
 
+    async def test_running_switch_ack_and_external_ini(self):
+        self.deploy()
+        self.deploy('43')
+        log = self.game / 'dlssnr-amd.log'
+        event = '[nr] RenoDX-style option: NR off ([RenoDX] NeuralUplift)\r\n'
+        log.write_text(event)
+        self.ini.write_text(self.ini.read_text() + '[Inspect]\nApplyModel = false\n')
+        await self.plugin.save_settings('42', {'NeuralUplift': '0'})
+        self.assertIn('[RenoDX]\nEnabled = 1\nNeuralUplift = 0', self.ini.read_text())
+        self.assertEqual((await self.plugin.live_status('42'))['state'], 'unconfirmed')
+        self.assertIsNone(await self.plugin.live_status('43'))
+        with log.open('a') as f:
+            f.write(event)
+        self.assertEqual((await self.plugin.live_status('42'))['state'], 'confirmed')
+        with log.open('a') as f:
+            f.write('[nr] RenoDX-style option: NR on (NRToggleKey)\n')
+        self.assertEqual((await self.plugin.live_status('42'))['state'], 'override')
+        await self.plugin.save_settings('42', {'NeuralUplift': '1'})
+        self.assertIn('[Inspect]\nApplyModel = true', self.ini.read_text())
+        self.assertEqual((await self.plugin.live_status('42'))['state'], 'unconfirmed')
+        log.unlink()
+        log.symlink_to(self.ini)
+        self.assertEqual((await self.plugin.live_status('42'))['state'], 'no-log')
+        self.ini.write_text(self.ini.read_text().replace('NeuralUplift = 1', 'NeuralUplift = off ; external'))
+        self.assertEqual((await self.plugin.get_status('42'))['settings']['NeuralUplift'], '0')
+        await self.plugin.save_settings('42', {'Intensity': 1.1})
+        self.assertIn('NeuralUplift = 0', self.ini.read_text())
+        self.assertEqual((await self.plugin.live_status('42'))['state'], 'unchanged')
+        self.assertIn('NeuralUplift = 1', (self.second / main.INI).read_text())
+
+    async def test_equal_filetime_and_readback_failure(self):
+        self.deploy()
+        original_write = Path.write_text
+        stamp = self.ini.stat().st_mtime_ns
+        def coarse_write(path, *args, **kwargs):
+            count = original_write(path, *args, **kwargs)
+            if path.parent == self.game:
+                os.utime(path, ns=(stamp, stamp))
+            return count
+        with patch.object(Path, 'write_text', coarse_write):
+            await self.plugin.save_settings('42', {'NeuralUplift': '0'})
+        self.assertNotEqual(self.ini.stat().st_mtime_ns // 100, stamp // 100)
+        before = self.ini.read_bytes()
+        with patch.object(main.dnr, 'neural_switch', side_effect=['0', '0']):
+            with self.assertRaisesRegex(ValueError, 'readback'):
+                await self.plugin.save_settings('42', {'NeuralUplift': '1'})
+        self.assertEqual(self.ini.read_bytes(), before)
+        self.assertEqual(self.plugin._profile('42')['NeuralUplift'], '0')
+
     async def test_invalid_settings_preserve_bytes(self):
         self.deploy()
         before = self.ini.read_bytes()

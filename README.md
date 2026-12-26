@@ -6,7 +6,7 @@ Install and tune [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) once,
 
 ## Start here
 
-1. Use Decky Settings → Developer → Install from URL (or file) with **decky-neural-rendering-v…zip** from [Releases](https://github.com/5vi5t/decky-neural-rendering/releases/latest), not the source code ZIP. If already on 0.4.1 or 0.5.0, use **Check GitHub for updates** instead.
+1. Use Decky Settings → Developer → Install from URL (or file) with **decky-neural-rendering-v…zip** from [Releases](https://github.com/5vi5t/decky-neural-rendering/releases/latest), not the source code ZIP. If already on 0.4.1 or later, use **Check GitHub for updates** instead.
 2. Open Decky → Decky Neural Rendering → **Install latest**. No Steam library, game, EXE or confirmation switch is needed. This checks the tested engine catalog on GitHub (bundled fallback), downloads both Linux packages from GitLab and gets model 310.9.16 from the RankFTW mirror. Only install if entitled. Keep Decky running: verifying SHA-256, extracting both base models and preparing optimized networks for all supported hosts can take minutes.
 3. To enable it in a game, close the game and remove other NR integrations first. Select **Steam & non-Steam games**, choose the actual Windows EXE (often `Binaries/Win64/…-Shipping.exe`) and press **Connect to game**. Leave **Mode** on Auto unless you know which host you need. If the game is running, close it and retry; the plugin never forces it to quit.
 4. Check the launch message, then start the game. The plugin configures empty Steam launch options and updates only its own unchanged line. Custom options are left alone: merge the displayed environment variables before `%command%` yourself. **Configure Steam launch** retries.
@@ -30,15 +30,23 @@ Direct Windows shortcuts use their EXE. For a launcher, script or a different ga
 
 Both hosts run the same neural engine with one RenoDX-style layer. To change route remove and reconnect; the saved game profile survives.
 
+### Playing and checking the switch
+
+**Game → Auto-select running game** is on by default and remembered on this device. Opening the panel selects the main Steam app, or the only matching running game (including saved non-Steam shortcuts). If the match is ambiguous, select manually. A manual selection lasts for this opening; unsaved edits block switching. Auto-selection never connects or changes a game by itself.
+
+1. Check the game name and EXE. For OptiScaler, enable a supported upscaler in the game. For ReShade, verify the add-on and feed are active. Use an offline gameplay scene, not a launcher or pause screen.
+2. With Intensity above zero, turn **Neural rendering** OFF, press **Save & apply**, close the menu and let the game render for a few seconds. Reopen, look under the button, then repeat with ON. Saving ON also restores the model output if Compare → Apply NR had disabled it. For a visual A/B test use the engine's Compare → split view (End for NR Control, Home for ReShade Add-ons).
+3. **Engine confirmed** means a new matching switch event from the INI appeared in `dlssnr-amd.log`, not that GPU output was verified. The plugin checks only the last save for up to two minutes, locally. If there is no confirmation, resume gameplay and reopen. An unchanged value produces no transition; F6 or the in-game switch can override the file until its value changes. If logging is disabled, feedback is unavailable. If the engine menu or log is missing, verify the EXE, Steam launch options and host, then restart the game.
+
 ### Profiles
 
-**Save & apply** writes the profile for this AppID and atomically updates the game's `dlssnr-amd.ini`. **Discard edits** abandons unsaved changes; **Reset profile** applies defaults to just this game. The engine polls the INI during play (~1 second). Network and quality changes can take longer. Changing history precision restarts history. Decky displays its saved profile, not GPU readback. Avoid concurrent edits in NR Control. Custom `[LayerN]` layouts are not managed.
+**Save & apply** writes the profile for this AppID and atomically updates the game's `dlssnr-amd.ini`. **Discard edits** abandons unsaved changes; **Reset profile** applies defaults to just this game. The engine polls the INI during play (~1 second). Network and quality changes can take longer. Changing history precision restarts history. Decky reads the Neural rendering switch from the game INI and the other controls from its saved profile. Avoid concurrent edits in NR Control. Custom `[LayerN]` layouts are not managed.
 
 | Control | Engine binding |
 | --- | --- |
 | Small FP8 / Silver Aardwold, original or Optimized | `[Network] Model` |
 | Model Quality | `[CC_…_OPTIMIZED] Layers` on 0.1.1 |
-| Neural rendering and resolution | `[RenoDX] NeuralUplift`, `NRResolutionScale` |
+| Neural rendering and resolution | `[RenoDX] NeuralUplift`, `NRResolutionScale`; ON restores `[Inspect] ApplyModel` when present |
 | Standard / Natural / Cinematic, grading and acceleration | `NRStyle`, `[Network] Style Grade`, `Style Grade Acceleration` |
 | Intensity, Local Tone, Local Detail | `NRIntensity`, `NRLocalTone`, `NRLocalStructure` |
 | Detect Skin, Match Local Detail, Skin Detail | `NRAutoMask`, linked `NRSkinStructure=-1` & `NRSkinIndependent=0`, or independent strength 0–1 |
@@ -69,3 +77,12 @@ x86_64-w64-mingw32-g++-posix -std=c++17 -static -O1 -I"$headers" -I"$src/core" -
 ```
 
 Set `READER_1` and `READER_2` to the two absolute paths with `wine64` available. The probe stubs logging only and compares `Config::reload` and `ChainFile::poll` before and after a Decky write. It tests the real configuration parser, **not** GPU output, game compatibility or physical controller navigation. Those need an RDNA 4 gaming system.
+
+For the live ON → OFF → ON regression on the Linux `v0.1.2-alpha-hotfix` tag, use the same `src` and `headers`, MinGW and Wine. No model or game is needed. This exercises the real ReShade and OptiScaler configuration readers, `ChainFile`, `NrToggle::frame` and upstream logger in a running Wine process, including recovery from disabled model output, not graphics rendering:
+
+```sh
+work=$(mktemp -d)
+python3 "$src/../package/make_ini.py" "$src/pe/nr_pe_config.cpp" "$work/templates"
+x86_64-w64-mingw32-g++-posix -std=c++17 -static -O1 -I"$headers" -I"$src/core" -I"$src/pe" -I"$src/ui" tests/toggle.cpp "$src/pe/nr_pe_config.cpp" "$src/pe/nr_pe_log.cpp" -o "$work/toggle.exe"
+NR_TOGGLE_EXE="$work/toggle.exe" NR_TEMPLATES="$work/templates" pnpm test
+```
