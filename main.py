@@ -380,12 +380,15 @@ class Plugin:
         def rank(item):
             path = Path(item['exe'])
             name = path.name.casefold()
-            launcher = 'launcher' in name or (has_unreal and path.parent == root)
+            # A direct non-Steam shortcut uses the EXE's parent as its root,
+            # which may itself be Binaries/Win64 rather than the launcher folder.
+            is_unreal = unreal(path)
+            launcher = not is_unreal and ('launcher' in name or (has_unreal and path.parent == root))
             if launcher:
                 item['label'] = 'Launcher'
             helper = any(token in name for token in ('helper', 'crash', 'unins0', 'updater', 'benchmark'))
             shipping = 0 if name.endswith('-win64-shipping.exe') else 1
-            return (shipping if unreal(path) else 2,
+            return (shipping if is_unreal else 2,
                     launcher, helper, not name.endswith('-shipping.exe'), path.stem.casefold() not in names,
                     path.parent != root, item['architecture'] != 'x86_64', str(path).casefold(), str(path))
 

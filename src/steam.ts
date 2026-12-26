@@ -97,6 +97,15 @@ export async function configureLaunch(appid: string, installing: boolean, desire
   }
 }
 
+// Only recognize a complete leading command followed by plain game arguments.
+// The OptiScaler command is also a suffix of the ReShade INT4 command!
+function gameArgs(current: string, command: string) {
+  if (!command.endsWith("%command%") || !current.startsWith(command)) return undefined;
+  const args = current.slice(command.length);
+  if (args && (!/^[ \t]/.test(args) || /[\r\n;&|<>`$]|%command%|VK_ADD_LAYER_PATH|VK_INSTANCE_LAYERS|VK_LAYER_DLSSNR/i.test(args))) return undefined;
+  return args;
+}
+
 // A reconnection must not commit new files and only then discover that
 // Steam rejected the new layer path. Verify first; undo on deployment failure.
 export async function reconnect<T>(game: Game, previous: string, desired: string, deploy: () => Promise<T>) {
@@ -111,12 +120,16 @@ export async function reconnect<T>(game: Game, previous: string, desired: string
   const current = await readOptions(id, shortcut);
   if (current === desired) return {result: await deploy(), launch: "Steam launch options already set."};
   const owned = localStorage.getItem(key);
+  let next = desired;
   if (current && current !== owned) {
-    const prefix = desired.split("%command%")[0].trim();
-    if (previous !== desired && !(current.includes(prefix) && current.includes("%command%"))) {
-      throw new Error(`Custom Steam options kept. Merge first: ${desired}`);
+    if (gameArgs(current, desired) !== undefined || (previous === desired && !current.includes("VK_LAYER_DLSSNR_int4"))) {
+      return {result: await deploy(), launch: `Custom options kept. Check: ${desired}`};
     }
-    return {result: await deploy(), launch: `Custom options kept. Check: ${desired}`};
+    const args = owned === previous ? gameArgs(current, previous) : undefined;
+    if (args === undefined) {
+      throw new Error(`Custom Steam options kept. Replace the old DNR launch prefix first, keeping game arguments: ${desired}`);
+    }
+    next += args;
   }
   async function write(value: string) {
     if (shortcut) await SteamClient.Apps.SetShortcutLaunchOptions(id, value);
@@ -124,13 +137,14 @@ export async function reconnect<T>(game: Game, previous: string, desired: string
     await readOptions(id, shortcut, value);
   }
   try {
-    await write(desired);
+    await write(next);
+    // Never claim ownership of appended arguments: removal must leave them alone.
     localStorage.setItem(key, desired);
     return {result: await deploy(), launch: "Steam launch options updated."};
   } catch (error) {
     try {
       const now = await readOptions(id, shortcut);
-      if (now === desired) await write(current);
+      if (now === next) await write(current);
       else if (now !== current) throw new Error("Options changed externally");
       if (owned) localStorage.setItem(key, owned);
       else localStorage.removeItem(key);

@@ -158,6 +158,45 @@ test('reconnect verifies Steam before deploying, rolls back a failed move and re
   assert.deepEqual(writes.slice(-2), [[42, next], [42, '']]);
 });
 
+const int4 = `VK_ADD_LAYER_PATH='/game files/dlssnr-amd/int4/layer' VK_INSTANCE_LAYERS=VK_LAYER_DLSSNR_int4 ${launchOption}`;
+
+test('reconnect migrates only the owned Steam line, retaining game arguments even on rollback', async () => {
+  const game = {appid:'42'};
+  const args = ' -windowed  -name "two words"';
+  const writes = client(int4 + args);
+  localStorage.setItem('dnr.launch.42', int4);
+  await assert.rejects(reconnect(game, int4, launchOption, async () => {
+    assert.deepEqual(writes, [[42, launchOption + args]]);
+    throw Error('disk full');
+  }), /disk full/);
+  assert.deepEqual(writes.at(-1), [42, int4 + args]);
+  assert.equal(localStorage.getItem('dnr.launch.42'), int4);
+  await reconnect(game, int4, launchOption, async () => 'ok');
+  assert.deepEqual(writes.at(-1), [42, launchOption + args]);
+  assert.equal(localStorage.getItem('dnr.launch.42'), launchOption);
+  await reconnect(game, launchOption, int4, async () => 'ok');
+  assert.deepEqual(writes.at(-1), [42, int4 + args]);
+  await configureLaunch('42', false);
+  assert.equal(writes.length, 4, 'removal must never clear user arguments');
+});
+
+test('reconnect blocks ambiguous or unowned layer commands until manually merged', async () => {
+  let deployments = 0;
+  const deploy = async () => ++deployments;
+  for (const [current, owned] of [[`${int4} -windowed`, null], [`env ${int4} -windowed`, int4],
+    [`${int4} && ${launchOption}`, int4], [`${int4}extra`, int4], [`${launchOption} ${int4}`, int4]]) {
+    const writes = client(current);
+    if (owned) localStorage.setItem('dnr.launch.42', owned);
+    await assert.rejects(reconnect({appid:'42'}, int4, launchOption, deploy), /Custom Steam/);
+    assert.deepEqual(writes, []);
+  }
+  assert.equal(deployments, 0);
+  const {writes} = shortcutClient(`${launchOption} -windowed`);
+  await reconnect(direct, int4, launchOption, deploy);
+  assert.equal(deployments, 1);
+  assert.deepEqual(writes, []);
+});
+
 test('reconnect does not commit after Steam failure, change custom options or touch wrapper arguments', async () => {
   let deployed = 0;
   const deploy = async () => ++deployed;

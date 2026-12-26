@@ -199,6 +199,12 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
             path.write_bytes(self.exe.read_bytes())
         return shipping
 
+    async def test_direct_unreal_shipping_shortcut_is_not_a_launcher(self):
+        shipping = self.unreal_game()
+        self.shortcuts(7, (3300000000, 'Project', str(shipping)))
+        targets = (await self.plugin.get_status('shortcut-7-3300000000'))['targets']
+        self.assertEqual([(t['exe'], t.get('label')) for t in targets], [(str(shipping), 'Recommended')])
+
     async def test_recommendations_and_managed_shortcut_picker(self):
         shipping = self.unreal_game()
         targets = (await self.plugin.get_status('42'))['targets']
