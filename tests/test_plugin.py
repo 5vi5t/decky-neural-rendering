@@ -1,4 +1,8 @@
 from email.message import Message
+import asyncio
+import hashlib
+import os
+import subprocess
 import io
 import json
 from pathlib import Path
@@ -103,9 +107,9 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
             main.dnr.choose('OptiScaler', 'x86', 'nvngx_dlss.dll')
         self.assertEqual(main.dnr.choose('ReShade', 'x86_64', 'libxess.dll'), 'ReShade')
         with self.assertRaises(ValueError):
-            await self.plugin.install('42', str(self.exe), '', False, False)
+            await self.plugin.attach_game('42', str(self.exe), 'Auto', False, '0.1.2')
         with self.assertRaises(ValueError):
-            await self.plugin.install('42', '/unlisted.exe', '', False, True)
+            await self.plugin.attach_game('42', '/unlisted.exe', 'Auto', False, '0.1.2')
 
     def shortcuts(self, account, *entries):
         file = self.home / f'.steam/steam/userdata/{account}/config/shortcuts.vdf'
@@ -146,7 +150,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(main.Plugin()._target(wrapper, str(other))[1]['exe'], str(other))
         self.assertFalse((await self.plugin.get_status(direct))['installed'])
         with self.assertRaisesRegex(ValueError, 'managed for another game'):
-            await self.plugin.install(direct, str(self.exe), '', False, True)
+            await self.plugin.attach_game(direct, str(self.exe), 'Auto', False, '0.1.2')
         await self.plugin.remove(wrapper)
         self.assertTrue(other.is_file())
         for bad in ('shortcut-7-../7', 'shortcut-7-42/3', '../42'):
@@ -164,63 +168,158 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({g['name'] for g in (await self.plugin.list_games())['games']},
                          {'Тест', 'Second', 'Proton Pulse', 'Experimental Racing'})
 
+    def fake_archives(self):
+        # Only replace the large archive downloads / upstream scripts. Build
+        # real cache trees, checksum them and exercise the full RPC and copies.
+        def stage(work, root, package, arch, mode, source, report):
+            result = work / 'stage'
+            data = result / 'dlssnr-amd'
+            data.mkdir(parents=True)
+            for k in main.dnr.BASE:
+                (data / (k + '.bin')).write_bytes(k.encode())
+            (result / 'dxgi.dll').write_text(arch + mode + package['x86_64']['sha256'])
+            (result / main.INI).write_text(TEMPLATE)
+            return result
+        base = {k: hashlib.sha256(k.encode()).hexdigest() for k in main.dnr.BASE}
+        self.enterContext(patch.object(main.dnr, 'BASE', base))
+        self.fetch = self.enterContext(patch.object(main.dnr, 'fetch'))
+        self.model = self.enterContext(patch.object(main, 'stage_model'))
+        self.prepare = self.enterContext(patch.object(main.dnr, 'prepare', side_effect=stage))
+        self.remote = self.enterContext(patch.object(main.dnr, 'newer', return_value={}))
+        return self.plugin._catalog()
+
+    async def test_global_once_restart_and_offline_two_games(self):
+        catalog = self.fake_archives()
+        _, fixed = catalog
+        with patch.object(self.plugin, '_games', side_effect=AssertionError('library access')):
+            self.assertFalse((await self.plugin.engine_status())['current'])
+            self.assertEqual((await self.plugin.check_engine())['version'], fixed)
+            self.fetch.assert_not_called()
+            await asyncio.gather(self.plugin.install_engine(), self.plugin.install_engine())
+            self.assertIn('Up to date', (await self.plugin.check_engine())['message'])
+        self.assertEqual([c.args[3] for c in self.fetch.call_args_list], ['x86_64', 'x86'])
+        self.model.assert_called_once()
+        self.assertEqual(self.prepare.call_count, 3)
+        self.assertFalse(self.ini.exists())
+        p = main.Plugin()
+        self.assertEqual((await p.engine_status())['current'], fixed)
+        (self.game / 'nvngx_dlss.dll').touch()
+        self.remote.reset_mock()
+        with patch('urllib.request.urlopen', side_effect=AssertionError('must be offline')):
+            await p.attach_game('42', str(self.exe), 'Auto', False, fixed)
+            await p.save_settings('42', {'Intensity': '.5'})
+            await p.attach_game('43', str(self.second / 'Second.exe'), 'Auto', False, fixed)
+        self.remote.assert_not_called()
+        self.assertEqual(self.prepare.call_count, 3)
+        self.assertEqual(self.fetch.call_count, 2)
+        self.assertTrue((self.game / 'dxgi.dll').read_text().startswith('x86_64OptiScaler'))
+        self.assertTrue((self.second / 'dxgi.dll').read_text().startswith('x86ReShade'))
+        self.assertIn('NRIntensity = 1', (self.second / main.INI).read_text())
+        await p.remove('42')
+        self.assertEqual((await p.engine_status())['current'], fixed)
+
     async def test_shortcut_install_selected_version_and_switch_both_ways(self):
         self.shortcuts(7, (3300000000, 'Игра', str(self.exe)))
         appid = 'shortcut-7-3300000000'
-        catalog = self.plugin._catalog()
+        catalog = self.fake_archives()
         quality, fixed = catalog
         proxy = self.game / 'dxgi.dll'
         proxy.write_bytes(b'original')
-        # Substitute only large downloads / upstream build. Exercise the RPC,
-        # catalog routing, deployment, actual files and manifests on disk.
-        def stage(work, root, package, arch, mode, source, report):
-            result = work / 'stage'
-            (result / 'dlssnr-amd').mkdir(parents=True)
-            (result / 'dxgi.dll').write_text(package['x86_64']['sha256'])
-            (result / main.INI).write_text(TEMPLATE)
-            return result
-        with patch.object(main.dnr, 'fetch') as fetch, patch.object(main, 'stage_model') as model, \
-             patch.object(main.dnr, 'prepare', side_effect=stage), patch.object(main.dnr, 'newer') as remote:
-            with self.assertRaises(ValueError):
-                await self.plugin.install(appid, str(self.exe), '', True, True, 'Auto', True, 'unlisted')
-            fetch.assert_not_called()
-            await self.plugin.install(appid, str(self.exe), '', True, True, 'Auto', True, fixed)
-            await self.plugin.save_settings(appid, {'Intensity': '.65'})
-            for version in (fixed, quality, fixed):
-                if version != self.plugin._installed(appid)['engine']:
-                    await self.plugin.update_engine(appid, version)
-                self.assertEqual(fetch.call_args.args[1:3], (version, catalog[version]))
-                self.assertEqual(proxy.read_text(), catalog[version]['x86_64']['sha256'])
-                self.assertEqual(self.plugin._installed(appid)['layers'], catalog[version]['layers'])
-                self.assertIn('NRIntensity = 0.65', self.ini.read_text())
-            remote.assert_not_called()
-            model.assert_called_once()
+        with self.assertRaises(ValueError):
+            await self.plugin.install_engine('unlisted')
+        self.fetch.assert_not_called()
+        for version in (fixed, quality, fixed):
+            before = proxy.read_bytes()
+            await self.plugin.install_engine(version)
+            self.assertEqual(proxy.read_bytes(), before)
+            await self.plugin.attach_game(appid, str(self.exe), 'ReShade', True, version)
+            self.assertEqual(self.fetch.call_args.args[1:3], (version, catalog[version]))
+            self.assertTrue(proxy.read_text().endswith(catalog[version]['x86_64']['sha256']))
+            self.assertEqual(self.plugin._installed(appid)['layers'], catalog[version]['layers'])
+            if before == b'original':
+                await self.plugin.save_settings(appid, {'Intensity': '.65'})
+            self.assertIn('NRIntensity = 0.65', self.ini.read_text())
+        self.remote.assert_not_called()
+        self.model.assert_called_once()
         await self.plugin.remove(appid)
         self.assertEqual(proxy.read_bytes(), b'original')
 
     async def test_default_latest_and_update_check(self):
-        catalog = self.plugin._catalog()
+        catalog = self.fake_archives()
         quality, fixed = catalog
-        self.assertEqual((await self.plugin.list_games())['engines'][0], fixed)
+        self.assertEqual((await self.plugin.engine_status())['engines'][0], fixed)
         remote = {'version': '0.1.3', 'package': catalog[fixed]}
-        # Stop just before the network transfer; verify the exact package chosen.
-        for response, expected in (({}, fixed), (OSError('offline'), fixed), (remote, '0.1.3')):
-            with patch.object(main.dnr, 'newer', side_effect=[response]) as check, \
-                 patch.object(main.dnr, 'fetch', side_effect=InterruptedError()) as fetch:
-                with self.assertRaises(InterruptedError):
-                    await self.plugin.install('42', str(self.exe), '', False, True, 'Auto', True)
-                check.assert_called_once_with(fixed)
-                self.assertEqual(fetch.call_args.args[1:3], (expected, catalog[fixed]))
+        await self.plugin.install_engine(quality)
+        self.remote.side_effect = [{}, remote, OSError('offline'), {}, remote, OSError('offline')]
+        self.assertEqual((await self.plugin.check_engine())['version'], fixed)
+        self.assertEqual((await self.plugin.check_engine())['version'], '0.1.3')
+        self.assertIn('failed', (await self.plugin.check_engine())['message'])
+        self.assertEqual((await self.plugin.engine_status())['current'], quality)
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            await self.plugin.install_engine(expected='0.1.3')
+        await self.plugin.install_engine(expected='0.1.3')
+        self.assertEqual(self.fetch.call_args.args[1:3], ('0.1.3', catalog[fixed]))
+        self.assertEqual((await self.plugin.install_engine())['current'], '0.1.3')
+        self.assertFalse(self.ini.exists())
+
+    async def test_failed_upgrade_corruption_and_repair(self):
+        quality, fixed = self.fake_archives()
+        await self.plugin.install_engine(quality)
+        with patch.object(main.dnr, 'prepare', side_effect=OSError('full')):
+            with self.assertRaisesRegex(OSError, 'full'):
+                await self.plugin.install_engine(fixed)
+        self.assertEqual((await self.plugin.engine_status())['current'], quality)
+        cache = self.plugin._data() / self.plugin._cache()['folder']
+        dll = cache / 'x86_64-ReShade/dxgi.dll'
+        dll.write_bytes(b'x' * dll.stat().st_size)
+        with self.assertRaisesRegex(ValueError, 'SHA-256'):
+            await self.plugin.attach_game('42', str(self.exe), 'ReShade', False, quality)
+        self.assertFalse(self.ini.exists())
+        await self.plugin.install_engine(quality)
+        self.assertFalse(cache.exists())
+        await self.plugin.attach_game('42', str(self.exe), 'ReShade', False, quality)
+        self.assertTrue(self.ini.is_file())
+
+    async def test_game_starts_during_staging(self):
+        _, fixed = self.fake_archives()
+        await self.plugin.install_engine()
+        with patch.object(main, 'require_closed', side_effect=[None, ValueError('Close the game')]) as guard:
+            with self.assertRaisesRegex(ValueError, 'Close the game'):
+                await self.plugin.attach_game('42', str(self.exe), 'Auto', False, fixed)
+        self.assertEqual(guard.call_count, 2)
+        self.assertFalse((self.game / 'dxgi.dll').exists())
+        self.assertIsNone(self.plugin._read_manifest('42'))
+
+    async def test_catalog_fallback_and_atomic_activation(self):
+        quality, fixed = self.fake_archives()
+        self.remote.side_effect = OSError('offline')
+        result = await self.plugin.install_engine()
+        self.assertIn('bundled catalog', result['message'])
+        self.assertEqual(result['current'], fixed)
+        data = self.plugin._data()
+        original = (data / 'engine.json').read_bytes()
+        with patch.object(main, 'atomic_file', side_effect=OSError('full')):
+            with self.assertRaisesRegex(OSError, 'full'):
+                await self.plugin.install_engine(quality)
+        self.assertEqual(original, (data / 'engine.json').read_bytes())
+        self.assertEqual(len(list(data.glob('engine-*'))), 1)
+        await main.Plugin().attach_game('42', str(self.exe), 'Auto', False, fixed)
+        self.assertEqual(self.plugin._installed('42')['engine'], fixed)
+
+    async def test_running_game_must_close_first(self):
+        _, fixed = self.fake_archives()
+        await self.plugin.install_engine()
+        with subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE,
+                              env={**os.environ, 'SteamAppId': '42'}) as child:
+            try:
+                with self.assertRaisesRegex(ValueError, 'Close the game'):
+                    await self.plugin.attach_game('42', str(self.exe), 'Auto', False, fixed)
                 self.assertFalse(self.ini.exists())
-        self.deploy()
-        with patch.object(main.dnr, 'newer', side_effect=[{}, remote]):
-            self.assertEqual((await self.plugin.check_engine('42'))['version'], fixed)
-            self.assertEqual((await self.plugin.check_engine('42'))['version'], '0.1.3')
-        self.assertEqual(self.plugin._installed('42')['engine'], '0.1.1')  # check alone never updates
-        self.deploy(old=self.plugin._installed('42'))
-        with patch.object(main.dnr, 'newer', side_effect=[{}, OSError('offline')]):
-            self.assertIn('No newer', (await self.plugin.check_engine('42'))['message'])
-            self.assertIn('failed', (await self.plugin.check_engine('42'))['message'])
+                self.assertIsNone(self.plugin._read_manifest('42'))
+            finally:
+                child.communicate(b'\n', timeout=10)
+        await self.plugin.attach_game('42', str(self.exe), 'Auto', False, fixed)
+        self.assertTrue(self.ini.exists())
 
     async def test_profiles_reset_reinstall(self):
         self.deploy()

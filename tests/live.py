@@ -2,6 +2,7 @@
 import asyncio
 import os
 from pathlib import Path
+from unittest.mock import patch
 import shutil
 import subprocess
 import sys
@@ -52,19 +53,10 @@ async def test(home):
     import main
     p = main.Plugin()
     await p._main()
-    steam = home / '.local/share/Steam/steamapps'
-    game = steam / 'common/Game with spaces'
-    game.mkdir(parents=True)
-    (steam / 'appmanifest_42.acf').write_text('"appid" "42" "name" "Example" "installdir" "Game with spaces"')
-    exe = game / 'Test.exe'
-    shutil.copyfile(sys.argv[1], exe)
     mode = sys.argv[2]
-    if mode == 'OptiScaler':
-        (game / 'nvngx_dlss.dll').touch()
-    (game / 'dxgi.dll').write_bytes(b'original')
-    status = await p.get_status('42')
-    assert status['targets'][0]['automatic'] == mode
-    task = asyncio.create_task(p.install('42', str(exe), '', True, True, 'Auto', True, main.dnr.QUALITY_ENGINE))
+    assert not (await p.list_games())['games']
+    start = main.dnr.QUALITY_ENGINE if os.getenv('TEST_UPDATE') else 'latest'
+    task = asyncio.create_task(p.install_engine(start))
     stages = set()
     while not task.done():
         info = await p.progress()
@@ -73,20 +65,42 @@ async def test(home):
             stages.add(info['stage'])
         await asyncio.wait([task], timeout=.2)
     print(await task)
-    assert 'Downloading model 310.9.16' in stages and (await p.progress())['percent'] == 100
+    assert any(s.startswith('Downloading model 310.9.16') for s in stages) and (await p.progress())['percent'] == 100
+    version = (await p.engine_status())['current']
+    assert version and not (await p.list_games())['games']
+    steam = home / '.local/share/Steam/steamapps'
+    game = steam / 'common/Game with spaces'
+    game.mkdir(parents=True)
+    (steam / 'appmanifest_42.acf').write_text('"appid" "42" "name" "Example" "installdir" "Game with spaces"')
+    exe = game / 'Test.exe'
+    shutil.copyfile(sys.argv[1], exe)
+    if mode == 'OptiScaler':
+        (game / 'nvngx_dlss.dll').touch()
+    (game / 'dxgi.dll').write_bytes(b'original')
+    status = await p.get_status('42')
+    assert status['targets'][0]['automatic'] == mode
+    p = main.Plugin()
+    with patch('urllib.request.urlopen', side_effect=AssertionError('Network during attachment')):
+        print(await p.attach_game('42', str(exe), 'Auto', True, version))
     record = p._installed('42')
-    assert record['mode'] == mode and record['layers']
+    assert record['mode'] == mode and record['engine'] == version
     assert all(main.sha256(game / f['path']) == f['sha256'] for f in record['files'])
     print('Checked', len(record['files']), 'files')
     if os.getenv('READER_1'):
-        await reader(p, game, os.environ['READER_1'], True)
+        await reader(p, game, os.environ['READER_1'], record['layers'])
     else:
-        await p.save_settings('42', {'Model': main.dnr.MODELS[3], 'ModelQuality': '2', 'Intensity': '.6'})
+        await p.save_settings('42', {'Model': main.dnr.MODELS[3], 'Intensity': '.6'})
     before = (await p.get_status('42'))['settings']
     if os.getenv('TEST_UPDATE'):
-        update = await p.check_engine('42')
+        # Saving a profile updates the managed INI hash in the game record.
+        record = p._installed('42')
+        update = await p.check_engine()
         print(update)
-        result = await p.update_engine('42', update['version'])
+        with patch.object(main, 'stage_model', side_effect=AssertionError('Model downloaded twice')):
+            print(await p.install_engine(expected=update['version']))
+        assert p._installed('42') == record
+        with patch('urllib.request.urlopen', side_effect=AssertionError('Network during attachment')):
+            result = await p.attach_game('42', str(exe), mode, False, update['version'])
         print(result)
         assert result['launch'] == main.dnr.launch(game, mode, False)
         after = await p.get_status('42')

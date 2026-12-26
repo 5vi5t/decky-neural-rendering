@@ -12,6 +12,7 @@ import struct
 import tempfile
 import urllib.error
 import urllib.request
+import uuid
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -64,7 +65,7 @@ def stage_model(work: Path, supplied: str, download: bool, report) -> Path:
     dll = work / MODEL_NAME
     if download:
         source = work / "model.zip"
-        with urllib.request.urlopen(MODEL_URL, timeout=60) as response:
+        with github_open(MODEL_URL, 60) as response:
             verified_copy(response, source, ZIP_SIZE, ZIP_HASH,
                           lambda f: report("Downloading model 310.9.16", 34 + int(f * 15)))
     else:
@@ -189,6 +190,28 @@ def restore(saved, path):
         copy_to(saved, path)
     else:
         path.unlink(missing_ok=True)
+
+
+ROUTES = (('x86_64', 'ReShade'), ('x86_64', 'OptiScaler'), ('x86', 'ReShade'))
+
+
+def require_closed(appid, exe):
+    # Steam's RunningApps is checked in the UI. Also catch Proton starting
+    # during staging and direct launches with the full executable path.
+    steam_id = appid.split('-')[-1].encode()
+    ids = {key + steam_id for key in (b'SteamAppId=', b'SteamGameId=')}
+    paths = {os.fsencode(exe), os.fsencode('Z:' + exe.replace('/', chr(92)))}
+    for proc in Path('/proc').glob('[0-9]*'):
+        try:
+            if proc.stat().st_uid != os.getuid():
+                continue
+            running = not paths.isdisjoint((proc / 'cmdline').read_bytes().split(b'\0'))
+            if not running and steam_id != b'0':
+                running = not ids.isdisjoint((proc / 'environ').read_bytes().split(b'\0'))
+            if running:
+                raise ValueError('Close the game, then try again.')
+        except OSError:
+            continue  # Exited or inaccessible process.
 
 
 class Plugin:
@@ -385,15 +408,14 @@ class Plugin:
         managed = {p.stem for p in (self._data() / 'installs').glob('*.json')}
         for game in games:
             game['managed'] = game['appid'] in managed
-        return {"games": games, "version": self._version(),
-                "home": decky.DECKY_USER_HOME, "engines": sorted(self._catalog(), key=dnr.version_key, reverse=True)}
+        return {"games": games}
 
     async def pick_exe(self, appid: str, path: str):
         async with self._lock:
             game = await asyncio.to_thread(self._game, appid)
             if 'shortcut' not in game or self._read_manifest(appid):
                 raise ValueError('Choose an unmanaged non-Steam shortcut')
-            # Only the explicit picker may extend the target allowlist. _install
+            # Only the explicit picker may extend the target allowlist. _attach
             # still re-checks the exact file, path and PE architecture twice.
             previous = self._picked.get(appid)
             self._picked[appid] = path
@@ -437,7 +459,7 @@ class Plugin:
     def _installed(self, appid):
         current = self._read_manifest(appid)
         if not current:
-            raise ValueError('Install the engine for this game first')
+            raise ValueError('Connect this game first')
         return current
 
     def _status(self, appid):
@@ -556,7 +578,7 @@ class Plugin:
                 restore(rollback / rel, game_path(directory, rel))
             raise
         self._report('Complete', 100)
-        return {'message': f"{info['mode']} · {info['engine']}. Restart the game.", 'launch': info['launch']}
+        return {'message': f"Connected · {info['mode']} · {info['engine']}.", 'launch': info['launch']}
 
     def _latest(self):
         catalog = self._catalog()
@@ -571,30 +593,142 @@ class Plugin:
             warning = 'Online check failed. Using the bundled catalog.'
         return bundled, catalog[bundled], warning
 
-    def _install(self, appid, exe, model_path, replace, download, request, version, old=None):
-        self._report('Checking game and package', 1)
-        if not old and self._read_manifest(appid):
-            raise ValueError('This game is already managed')
+    def _cache(self):
+        index = self._data() / 'engine.json'
+        if not index.exists():
+            return None
+        try:
+            cache = json.loads(index.read_text())
+            dnr.version_key(cache['version'])
+            if not re.fullmatch('engine-[0-9a-f]{32}', cache['folder']):
+                return None
+            root = game_path(self._data(), cache['folder'])
+            for arch, mode in ROUTES:
+                route = f'{arch}-{mode}'
+                files = cache['routes'][route]
+                if INI not in files or 'dxgi.dll' not in files:
+                    return None
+                for name, entry in files.items():
+                    path = game_path(root / route, name)
+                    if not path.is_file() or path.stat().st_size != entry['size']:
+                        return None
+            return cache
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return None  # Incomplete cache: offer Install latest to repair.
+
+    def _engine_status(self):
+        cache = self._cache()
+        return {'current': cache['version'] if cache else '', 'version': self._version(),
+                'home': decky.DECKY_USER_HOME,
+                'engines': sorted(self._catalog(), key=dnr.version_key, reverse=True)}
+
+    async def engine_status(self):
+        return await asyncio.to_thread(self._engine_status)
+
+    async def check_engine(self):
+        version, _, warning = await asyncio.to_thread(self._latest)
+        current = (await self.engine_status())['current']
+        if current and dnr.version_key(version) <= dnr.version_key(current):
+            return {'message': warning or f'Up to date ({current}).'}
+        return {'version': version, 'message': f'{warning} DLSSNR-AMD {version} available.'.strip()}
+
+    def _build_cache(self, work, destination, version, package, model_path, source):
+        routes, weights, roots = {}, {}, {}
+        for i, (arch, mode) in enumerate(ROUTES):
+            route = f'{arch}-{mode}'
+            def report(stage, percent):
+                self._report(f'{stage} · {arch}', 2 + i * 32 + int(percent * .38))
+            if arch not in roots:
+                folder = work / arch
+                folder.mkdir()
+                roots[arch] = dnr.fetch(folder, version, package, arch, report)
+            if source is None:
+                source = stage_model(work, model_path, not model_path, report)
+            stage = dnr.prepare(work, roots[arch], package, arch, mode, source, report)
+            # Catch incompatible upstream templates before activating this build.
+            dnr.render((stage / INI).read_text(), dnr.DEFAULTS, package['layers'])
+            template = stage.rename(destination / route)
+            if i == 0:
+                source = template / 'dlssnr-amd'
+            files = routes[route] = {}
+            for path in template.rglob('*'):
+                if path.is_symlink():
+                    raise ValueError('Unexpected link in runtime')
+                if not path.is_file():
+                    continue
+                digest = sha256(path)
+                files[str(path.relative_to(template))] = {'sha256': digest, 'size': path.stat().st_size}
+                # Only immutable cache templates share weights. Games get copies.
+                if path.suffix == '.bin' and digest in weights:
+                    path.unlink()
+                    path.hardlink_to(weights[digest])
+                elif path.suffix == '.bin':
+                    weights[digest] = path
+        return {'version': version, 'layers': package['layers'], 'routes': routes}
+
+    def _install_engine(self, version, model_path, expected):
+        self._report('Checking DLSSNR-AMD', 1)
+        old = self._cache()
+        warning = ''
+        if version == 'latest':
+            version, package, warning = self._latest()
+            if expected and expected != version:
+                raise ValueError('Engine changed. Check again.')
+            if old and dnr.version_key(old['version']) > dnr.version_key(version):
+                return {'current': old['version'], 'message': warning or 'Newer engine already installed.'}
+        else:
+            package = self._catalog().get(version)
+            if not package:
+                raise ValueError('Choose a listed DLSSNR-AMD version')
+        data = self._data()
+        source = None
+        if old:
+            previous = data / old['folder']
+            if old['version'] == version and all(
+                sha256(previous / route / name) == entry['sha256']
+                for route, files in old['routes'].items() for name, entry in files.items()
+            ):
+                self._report('Complete', 100)
+                return {'current': version, 'message': warning or 'Already installed.'}
+            models = previous / 'x86_64-ReShade/dlssnr-amd'
+            if not model_path and all(sha256(models / (k + '.bin')) == v for k, v in dnr.BASE.items()):
+                source = models
+        with tempfile.TemporaryDirectory(dir=data) as tmp:
+            work = Path(tmp)
+            ready = work / 'ready'
+            ready.mkdir()
+            cache = self._build_cache(work, ready, version, package, model_path, source)
+            cache['folder'] = 'engine-' + uuid.uuid4().hex
+            dest = ready.rename(data / cache['folder'])
+            try:
+                with atomic_file(data / 'engine.json') as index:
+                    index.write_text(json.dumps(cache))
+            except Exception:
+                shutil.rmtree(dest, ignore_errors=True)
+                raise
+        if old:
+            shutil.rmtree(previous, ignore_errors=True)
+        self._report('Complete', 100)
+        return {'current': version, 'message': warning or 'Engine and models ready.'}
+
+    async def install_engine(self, version='latest', model_path='', expected=''):
+        async with self._lock:
+            return await asyncio.to_thread(self._install_engine, version, model_path, expected)
+
+    def _attach(self, appid, exe, request, replace, version):
+        self._report('Checking game', 1)
+        old = self._read_manifest(appid)
         game, target = self._target(appid, exe)
         directory = Path(target['directory'])
         arch = target['architecture']
         mode = dnr.choose(request, arch, target['hint'])
-        warning = ''
+        require_closed(appid, exe)
         if old:
-            if str(directory) != old['directory'] or arch != old['architecture']:
-                raise ValueError('Game moved or changed architecture')
+            if exe != old['exe'] or str(directory) != old['directory'] or arch != old['architecture'] or mode != old['mode']:
+                raise ValueError('Remove this integration before changing game or mode')
             if version == old['engine']:
-                raise ValueError('This engine is already installed')
-            package = self._catalog().get(version)
-            if not package:
-                update = dnr.newer(old['engine'])
-                if update.get('version') != version or not version:
-                    raise ValueError('Engine changed. Check again.')
-                package = update['package']
+                raise ValueError('Already connected')
         else:
-            package = self._catalog().get(version)
-            if not package and version != 'latest':
-                raise ValueError('Choose a listed DLSSNR-AMD version')
             for record in (self._data() / 'installs').glob('*.json'):
                 if json.loads(record.read_text())['directory'] == str(directory):
                     raise ValueError('This directory is managed for another game')
@@ -602,41 +736,30 @@ class Plugin:
                 raise ValueError('Remove the upstream installation first')
             if not replace and any((directory / f).exists() for f in ('dxgi.dll', INI)):
                 raise ValueError('Existing files: enable backup and replace or move them first')
-            if version == 'latest':
-                self._report('Checking for the latest tested DLSSNR-AMD', 1)
-                version, package, warning = self._latest()
-        info = dict(mode=mode, engine=version, layers=package['layers'],
-                    launch=dnr.launch(directory, mode, package['layers']))
+        cache = self._cache()
+        if not cache or version != cache['version']:
+            raise ValueError('Install the engine or refresh the menu first.')
+        info = dict(mode=mode, engine=version, layers=cache['layers'],
+                    launch=dnr.launch(directory, mode, cache['layers']))
+        route = f'{arch}-{mode}'
+        template = self._data() / cache['folder'] / route
         with tempfile.TemporaryDirectory(dir=self._data()) as temp:
             work = Path(temp)
-            root = dnr.fetch(work, version, package, arch, self._report)
-            source = game_path(directory, 'dlssnr-amd') if old else stage_model(work, model_path, download, self._report)
-            stage = dnr.prepare(work, root, package, arch, mode, source, self._report)
+            stage = work / 'stage'
+            files = cache['routes'][route]
+            for i, (rel, entry) in enumerate(files.items()):
+                self._report('Verifying local files', 5 + int(75 * i / len(files)))
+                src = game_path(template, rel)
+                dst = game_path(stage, rel)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                with src.open('rb') as stream:
+                    verified_copy(stream, dst, entry['size'], entry['sha256'])
+                shutil.copymode(src, dst)
             if self._target(appid, exe)[1]['architecture'] != arch:
                 raise ValueError('Game changed while preparing')
-            result = self._deploy(game, target, stage, info, replace, old, work)
-            if warning:
-                result['message'] += ' ' + warning
-            return result
+            require_closed(appid, exe)
+            return self._deploy(game, target, stage, info, replace, old, work)
 
-    async def install(self, appid, exe, model_path, backup_replace, anti_cheat_acknowledged,
-                      mode='Auto', download=False, version='latest'):
-        if anti_cheat_acknowledged is not True:
-            raise ValueError('Confirm this is an offline game with no anti-cheat')
+    async def attach_game(self, appid, exe, mode, backup_replace, version):
         async with self._lock:
-            return await asyncio.to_thread(self._install, appid, exe, model_path, backup_replace is True,
-                                           download is True, mode, version)
-
-    async def check_engine(self, appid):
-        current = self._installed(appid)['engine']
-        version, package, warning = await asyncio.to_thread(self._latest)
-        if dnr.version_key(version) <= dnr.version_key(current):
-            return {'message': warning or f'No newer tested engine than {current}.'}
-        return {'version': version, 'layers': package['layers'],
-                'message': f'{warning} DLSSNR-AMD {version} available.'.strip()}
-
-    async def update_engine(self, appid, version):
-        async with self._lock:
-            old = self._installed(appid)
-            return await asyncio.to_thread(self._install, appid, old['exe'], '', False, False,
-                                           old['mode'], version, old)
+            return await asyncio.to_thread(self._attach, appid, exe, mode, backup_replace is True, version)

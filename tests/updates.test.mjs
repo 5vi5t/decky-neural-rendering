@@ -10,7 +10,8 @@ test('Plugin updates: inline progress, results, errors and Decky confirmation', 
   const calls = [];
   const update = {version: '0.4.0', hash: 'a'.repeat(64), artifact: 'file:///data/update.zip'};
   const rpc = {
-    list_games: () => ({games: [], engines: [], version: '0.3.0'}),
+    list_games: () => ({games: []}),
+    engine_status: () => ({current: '', engines: [], version: '0.3.0'}),
     prepare_update: version => { calls.push(['prepare', version]); return update; },
   };
   const api = {_version: 2, callable: name => async (...args) => rpc[name](...args)};

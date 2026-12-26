@@ -1,20 +1,19 @@
 # Decky Neural Rendering
 
-Install and tune [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) per game from the Decky quick-access menu. Independent project based on [bit-bot-bit's MIT manager](https://github.com/bit-bot-bit/decky-dlssnr-manager), **not** an update ZIP for that manager. [Credits and download sources](THIRD_PARTY.md).
+Install and tune [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) once, then connect individual games from the Decky quick-access menu. Independent project based on [bit-bot-bit's MIT manager](https://github.com/bit-bot-bit/decky-dlssnr-manager), **not** an update ZIP for that manager. [Credits and download sources](THIRD_PARTY.md).
 
-**Experimental · Linux / Proton · Radeon RX 9000 (RDNA 4).** The Steam Deck's built-in RDNA 2 GPU is not supported. These upstream Linux packages are not the older RDNA 3 port. Use recent RADV/Mesa and Proton per upstream, Python 3, bash and coreutils. Allow at least 4 GB of free working space plus backups. Never use online or with anti-cheat. Back up saves first.
+**Experimental · Linux / Proton · Radeon RX 9000 (RDNA 4).** The Steam Deck's built-in RDNA 2 GPU is not supported. These upstream Linux packages are not the older RDNA 3 port. Use recent RADV/Mesa and Proton per upstream, Python 3, bash and coreutils. Allow 6 GB of free working space plus game copies and backups. Never use online or with anti-cheat. Back up saves first.
 
 ## Start here
 
-1. Close the game. Remove other NR integrations with their original tools first. Use Decky Settings → Developer → Install from URL (or file) with **decky-neural-rendering-v…zip** from [Releases](https://github.com/5vi5t/decky-neural-rendering/releases/latest), not the source code ZIP.
-2. In Gaming Mode open Decky → Decky Neural Rendering → **Steam & non-Steam games**. Use D-pad and A to select, left/right for sliders. Steam tools and runtimes are filtered using the client app type and known runtime names/IDs.
-3. Choose the actual Windows EXE, not its launcher (often `Binaries/Win64/…-Shipping.exe`). Leave **Mode** on Auto unless you know which host you need.
-4. Turn on **Game closed, offline, no anti-cheat** and press **Install latest**. No version selection required. The plugin checks this project's tested catalog, not arbitrary upstream releases. If GitHub is unreachable, it uses the newest bundled entry and reports the fallback. Only install if entitled to the model (310.9.16, RankFTW mirror). Keep Steam and Decky running: checking sizes and SHA-256, extracting data without loading the NVIDIA DLL and building all four networks can take minutes.
-5. Check the installed version and launch message, then restart the game. The plugin configures empty Steam launch options and updates only its own unchanged line. Custom options are left alone: merge the displayed environment variables before `%command%` yourself. **Configure Steam launch** retries.
+1. Use Decky Settings → Developer → Install from URL (or file) with **decky-neural-rendering-v…zip** from [Releases](https://github.com/5vi5t/decky-neural-rendering/releases/latest), not the source code ZIP. If already on 0.4.1, use **Check GitHub for updates** instead.
+2. Open Decky → Decky Neural Rendering → **Install latest**. No Steam library, game, EXE or confirmation switch is needed. This checks the tested engine catalog on GitHub (bundled fallback), downloads both Linux packages from GitLab and gets model 310.9.16 from the RankFTW mirror. Only install if entitled. Keep Decky running: verifying SHA-256, extracting both base models and preparing optimized networks for all supported hosts can take minutes.
+3. To enable it in a game, close the game and remove other NR integrations first. Select **Steam & non-Steam games**, choose the actual Windows EXE (often `Binaries/Win64/…-Shipping.exe`) and press **Connect to game**. Leave **Mode** on Auto unless you know which host you need. If the game is running, close it and retry; the plugin never forces it to quit.
+4. Check the launch message, then start the game. The plugin configures empty Steam launch options and updates only its own unchanged line. Custom options are left alone: merge the displayed environment variables before `%command%` yourself. **Configure Steam launch** retries.
 
-**Once or per game?** Install this Decky plugin once. Install DLSSNR-AMD once **per game** you want to use: the host DLL (`dxgi.dll`) must sit beside that game's EXE, and each game has its own Steam launch options, INI and backup. A global install would also risk affecting games that should never load these files. You do not need to reinstall before each launch.
+The global installation lives in Decky's persistent plugin data directory, **not** in a system-wide DLL search path. It holds ready-to-copy x86 and x64 ReShade and x64 OptiScaler templates sharing identical weights. Connecting a game uses only local files: no network or upstream installer. Each game gets independent copies beside the EXE, a profile and backups. Existing 0.4.1 game integrations keep working; use **Install latest** once to create the new shared installation.
 
-**Optional:** **Advanced · choose version** exposes the exact **DLSSNR-AMD version** and, before installation, **Use local DLL or ZIP** for your own matching model file. Leave **Back up & replace conflicts** off unless prepared to replace existing files. Changing game, EXE, mode, source or version resets the safety switch. Press **Install** followed by the version number for a pinned install. **Use automatic version** resets advanced overrides, including the model source.
+**Advanced · choose version** exposes the exact **DLSSNR-AMD version** and **Use local DLL or ZIP** for a matching model file. Leave **Back up & replace conflicts** off unless prepared to replace existing game files.
 
 ### Non-Steam games
 
@@ -27,7 +26,7 @@ Direct Windows shortcuts use their EXE. For a launcher, script or a different ga
 - **OptiScaler**: x64, game with a working DLSS/FSR/XeSS input. Enable it **in the game**. This route can use game motion vectors. Insert opens OptiScaler, End opens NR Control. Auto prefers it on x64 when it finds a known upscaler DLL in the game tree. Detection is a hint, not proof; override Auto if needed.
 - **ReShade**: DXGI (DirectX 10–12), x86 or x64. VORT estimates motion from frames. Home → Add-ons. Auto falls back here including for 32-bit games. This plugin does not set up ReShade's D3D9/native Vulkan layer.
 
-Both hosts run the same neural engine with one RenoDX-style layer. To change route remove and reinstall; the saved game profile survives.
+Both hosts run the same neural engine with one RenoDX-style layer. To change route remove and reconnect; the saved game profile survives.
 
 ### Profiles
 
@@ -48,7 +47,8 @@ Both hosts run the same neural engine with one RenoDX-style layer. To change rou
 
 ### Updates and recovery
 
-- **Check for engine updates** reads this project's `main/engines.json`, independently of the plugin release. Only packages added to the catalog are offered. If a newer one is available, close the game, confirm offline use and press **Update to** followed by the version. Checking alone changes nothing. To switch to a different bundled version, use **Advanced · choose version**, select it, confirm and press **Switch to**. This downloads the GitLab package for this executable, verifies its digest, reuses both checked base models and rebuilds optimized weights. The profile and initial backups survive. Changes to managed binaries or the NR INI outside Decky can block upgrades to prevent data loss. Modified host INIs are kept. If a conflicting original file has been restored by an earlier switch, remove and reinstall to handle it explicitly.
+- **Check for engine updates** reads this project's `main/engines.json`, independently of the plugin release or any game. Checking alone changes nothing. **Update engine · version** prepares the new tested version using the verified base models. The previous installation remains active until the new templates are ready. **Advanced · choose version** can also switch to a bundled version.
+- Existing games stay on their connected version until you choose **Apply … to game**. This works offline and preserves profiles and original backups. Changes to managed binaries or the NR INI outside Decky can block upgrades to prevent data loss. Modified host INIs are kept. If a conflicting original file has been restored by an earlier switch, remove and reconnect to handle it explicitly.
 - Under **Plugin updates**, press **Check GitHub for updates**. Progress, the current result or an error appears right above the button. If a newer stable release exists, save or discard any profile edits, choose **Update plugin · version**, then confirm in Decky. Cancelling leaves the installed version alone. This updates only the plugin, not game files.
 - If the **old menu (0.3.0/0.4.0)** gives no feedback or your Loader lacks the confirmation route, use Decky Settings → Developer → Install from URL once with the versioned plugin ZIP link from [Releases](https://github.com/5vi5t/decky-neural-rendering/releases/latest). Do not use the source archive or `update.json` as the installer.
 - Checks use the GitHub Releases API, falling back to the latest stable release's `update.json` if the API is unavailable or rate-limited. The plugin checks version, size, SHA-256 and ZIP layout before asking Decky Loader 4 for confirmation via `utilities/install_plugin`. No background self-replacement.
