@@ -75,7 +75,7 @@ function Content() {
   const [games, setGames] = useState<Game[]>([]);
   const [libraryNote, setLibraryNote] = useState("Reading Steam library…");
   const [engineNote, setEngineNote] = useState("");
-  const [globalAction, setGlobalAction] = useState(false);
+  const [globalAction, setGlobalAction] = useState(true);
   const [appid, setAppid] = useState("");
   const [exe, setExe] = useState("");
   const [mode, setMode] = useState("Auto");
@@ -85,7 +85,8 @@ function Content() {
   const [status, setStatus] = useState<Status>();
   const [settings, setSettings] = useState<Settings>({});
   const [message, setMessage] = useState("");
-  const [activity, setActivity] = useState("");
+  // Start disabled: taking focus and then disabling on mount drops it when a popup closes.
+  const [activity, setActivity] = useState("Checking local files…");
   const [updating, setUpdating] = useState(false);
   const busy = !!(job?.running || activity || updating);
   const [release, setRelease] = useState<Release>({});
@@ -184,13 +185,20 @@ function Content() {
   useEffect(() => {
     void refresh(); // Library errors and slow Steam scans must not gate the engine.
     let mounted = true;
-    void run("Checking local files…", async () => {
-      const status = await within(engineStatus(), 15);
-      if (!mounted) return;
-      setRuntime(status);
-      changeDraft({ versions: status.engines });
-      if (status.job) receive(status.job);
-    }, false, true);
+    async function readLocal() {
+      try {
+        const status = await within(engineStatus(), 15);
+        if (!mounted) return;
+        setRuntime(status);
+        changeDraft({ versions: status.engines });
+        if (status.job) receive(status.job);
+      } catch (e) {
+        if (mounted) setEngineNote(`Local check failed: ${reason(e)}`);
+      } finally {
+        if (mounted) setActivity("");
+      }
+    }
+    void readLocal();
     return () => { mounted = false; };
   }, []);
   useEffect(() => {

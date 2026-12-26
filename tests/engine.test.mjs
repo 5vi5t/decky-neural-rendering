@@ -26,8 +26,12 @@ test('QAM: engine recovery and separate plugin update status', async t => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   globalThis.SP_REACT = React;
   globalThis.SP_JSX = jsx;
+  const disabled = [];
   globalThis.DFL = {staticClasses: {}, PanelSection: 'section', PanelSectionRow: 'row',
-    ButtonItem: 'button', DropdownItem: 'dropdown'};
+    ButtonItem: 'button', DropdownItem: props => {
+      disabled.push(props.disabled);
+      return React.createElement('dropdown', props);
+    }};
   const plugin = (await import('../dist/index.js')).default();
   t.mock.timers.enable({apis: ['setTimeout']});
   let tree;
@@ -103,7 +107,12 @@ test('QAM: engine recovery and separate plugin update status', async t => {
     assert.equal(dropdown().selectedOption, 'latest');
     await close();
     await act(async () => popup.onChange(popup.rgOptions.find(o => o.data === version)));
+    disabled.length = 0;
     await show(true);
+    // Disabling an already focused dropdown on mount drops keyboard focus.
+    assert.equal(disabled[0], true);
+    assert.equal(disabled.at(-1), false);
+    assert.ok(!disabled.slice(disabled.indexOf(false)).includes(true));
     assert.equal(dropdown().selectedOption, version);
     assert.ok(button(install));
     assert.equal(button('Install latest'), undefined);
