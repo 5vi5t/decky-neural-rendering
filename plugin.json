@@ -1,0 +1,16 @@
+{
+  "name": "Decky Neural Rendering",
+  "author": "5vi5t",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": [
+      "steam",
+      "reshade",
+      "dlssnr",
+      "proton",
+      "optiscaler"
+    ],
+    "description": "Per-game DLSSNR-AMD profiles and installation for offline Proton games on RDNA 4."
+  }
+}

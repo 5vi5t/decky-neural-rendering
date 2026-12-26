@@ -1,0 +1,223 @@
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import ModuleType
+import unittest
+from unittest.mock import patch
+import zipfile
+
+sys.modules['decky'] = ModuleType('decky')
+import main
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = json.loads((ROOT / 'package.json').read_text())['version']
+ZIP = ROOT / f'release/decky-neural-rendering-v{VERSION}.zip'
+
+
+# Minimal single-layer fixture. tests/live.py exercises the actual engine template.
+TEMPLATE = """[Network]
+Model = CC_SMALL_FP8
+History Precision = 16
+Style Grade = 1
+Style Grade Acceleration = 1
+[CC_SMALL_FP8_OPTIMIZED]
+Layers = 0
+[CC_SILVER_AARDWOLD_OPTIMIZED]
+Layers = 3
+[RenoDX]
+Enabled = 1
+NeuralUplift = 1
+NRStyle = 0
+NRIntensity = 1
+NRLocalTone = 1
+NRLocalStructure = 1
+NRAutoMask = 0
+NRSkinIndependent = 1
+NRSkinStructure = -1
+NRNoiseEveryFrame = 1
+NRPreHistory = 1
+NRPostHistory = 1
+NRResolutionScale = 1
+[Log]
+Enabled = 0
+"""
+
+
+class PluginTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        main.decky.DECKY_USER_HOME = str(self.home)
+        main.decky.DECKY_PLUGIN_DIR = str(ROOT)
+        main.decky.DECKY_PLUGIN_RUNTIME_DIR = str(self.home / 'data')
+        steam = self.home / '.steam/steam/steamapps'
+        steam.mkdir(parents=True)
+        library = self.home / 'Игры'
+        (steam / 'libraryfolders.vdf').write_text(f'"path" "{library}"')
+        self.game = library / 'steamapps/common/Test'
+        self.game.mkdir(parents=True)
+        (library / 'steamapps/appmanifest_42.acf').write_text(
+            '"appid" "42"\n"name" "Тест"\n"installdir" "Test"')
+        self.plugin = main.Plugin()
+        self.ini = self.game / main.INI
+        self.exe = self.game / 'Game.EXE'
+        self.second = self.game.parent / 'Second'
+        self.second.mkdir()
+        (library / 'steamapps/appmanifest_43.acf').write_text(
+            '"appid" "43" "name" "Second" "installdir" "Second"')
+        for path, machine in [(self.exe, 0x8664), (self.second / 'Second.exe', 0x14c)]:
+            header = bytearray(128)
+            header[:2] = b'MZ'
+            header[60] = 80
+            header[80:86] = b'PE\0\0' + machine.to_bytes(2, 'little')
+            path.write_bytes(header)
+
+    def deploy(self, appid='42', old=None):
+        game = self.plugin._game(appid)
+        target = self.plugin._targets(game)[0]
+        work = Path(tempfile.mkdtemp(dir=self.home))
+        stage = work / 'stage'
+        (stage / 'dlssnr-amd').mkdir(parents=True)
+        (stage / main.INI).write_text(TEMPLATE)
+        (stage / 'dxgi.dll').write_bytes(b'engine 2' if old else b'engine 1')
+        (stage / 'ReShade.ini').write_text('host')
+        if not old:
+            (stage / 'legacy').touch()
+        info = dict(engine='0.1.2' if old else '0.1.1', layers=not old, mode='ReShade', launch='dxgi')
+        return self.plugin._deploy(game, target, stage, info, True, old, work)
+
+    async def test_auto_and_steam_scan(self):
+        self.assertEqual({g['appid'] for g in (await self.plugin.list_games())['games']}, {'42', '43'})
+        for app in ('42', '43'):
+            game = self.plugin._game(app)
+            self.assertEqual(self.plugin._targets(game)[0]['automatic'], 'ReShade')
+            (Path(game['install_dir']) / 'NVNGX_DLSS.DLL').touch()
+        self.assertEqual((await self.plugin.get_status('42'))['targets'][0]['automatic'], 'OptiScaler')
+        self.assertEqual((await self.plugin.get_status('43'))['targets'][0]['automatic'], 'ReShade')
+        with self.assertRaises(ValueError):
+            main.dnr.choose('OptiScaler', 'x86', 'nvngx_dlss.dll')
+        self.assertEqual(main.dnr.choose('ReShade', 'x86_64', 'libxess.dll'), 'ReShade')
+        with self.assertRaises(ValueError):
+            await self.plugin.install('42', str(self.exe), '', False, False)
+        with self.assertRaises(ValueError):
+            await self.plugin.install('42', '/unlisted.exe', '', False, True)
+
+    async def test_profiles_reset_reinstall(self):
+        self.deploy()
+        self.deploy('43')
+        for model in main.dnr.MODELS:
+            await self.plugin.save_settings('42', {'Model': model})
+            self.assertIn('Model = ' + model + '\n', self.ini.read_text())
+        changes = dict(ModelQuality=3, Style=2, Intensity=.5, LocalTone=.45, LocalDetail=1.2,
+                       DetectSkin=1, MatchLocalDetail=0, SkinDetail=.4, FixedNoisePattern=1,
+                       InputHistory=0, History16=0, FrameBlending=.7)
+        values = (await self.plugin.save_settings('42', changes))['settings']
+        await self.plugin.save_settings('43', {'Intensity': 1.5})
+        text = self.ini.read_text()
+        for item in ('Layers = 3', 'NRStyle = 2', 'NRIntensity = 0.5', 'NRLocalTone = 0.45',
+                     'NRLocalStructure = 1.2', 'NRAutoMask = 1', 'NRSkinIndependent = 1',
+                     'NRSkinStructure = 0.4', 'NRNoiseEveryFrame = 0', 'NRPreHistory = 0',
+                     'History Precision = 32', 'NRPostHistory = 0.7', '[Log]\nEnabled = 0'):
+            self.assertIn(item, text)
+        await self.plugin.reset_profile('43')
+        self.assertEqual((await main.Plugin().get_status('42'))['settings'], values)
+        self.assertEqual((await self.plugin.get_status('43'))['settings'], main.dnr.DEFAULTS)
+        await self.plugin.remove('42')
+        self.deploy()
+        self.assertEqual(self.ini.read_text(), text)
+        await self.plugin.reset_profile('42')
+        self.assertIn('NRSkinStructure = -1', self.ini.read_text())
+        self.assertIn('History Precision = 16', self.ini.read_text())
+
+    async def test_invalid_settings_preserve_bytes(self):
+        self.deploy()
+        before = self.ini.read_bytes()
+        for bad in ({'Style': 3}, {'ModelQuality': 'NaN'}, {'Intensity': -1}, {'LocalTone': 'nan'},
+                    {'FrameBlending': 2}, {'Model': 'other'}, {'foo': '1'}, {'SkinDetail': 1.2}):
+            with self.assertRaises(ValueError):
+                await self.plugin.save_settings('42', bad)
+            self.assertEqual(self.ini.read_bytes(), before)
+        with self.assertRaises(ValueError):
+            main.dnr.render(TEMPLATE + '[Layer1]\n', main.dnr.DEFAULTS, True)
+
+    async def test_upgrade_rollback_and_restore(self):
+        proxy = self.game / 'dxgi.dll'
+        proxy.write_bytes(b'original')
+        self.deploy()
+        await self.plugin.save_settings('42', {'Intensity': .8})
+        (self.game / 'ReShade.ini').write_text('custom')
+        old = self.plugin._installed('42')
+        with patch.object(self.plugin, '_save_manifest', side_effect=OSError('full')):
+            with self.assertRaises(OSError):
+                self.deploy(old=old)
+        self.assertTrue((self.game / 'legacy').exists())
+        self.assertEqual(proxy.read_bytes(), b'engine 1')
+        self.assertEqual(self.plugin._installed('42'), old)
+        self.deploy(old=old)
+        self.assertFalse((self.game / 'legacy').exists())
+        self.assertEqual(proxy.read_bytes(), b'engine 2')
+        self.assertIn('NRIntensity = 0.8', self.ini.read_text())
+        with self.assertRaises(ValueError):
+            await self.plugin.save_settings('42', {'ModelQuality': 3})
+        result = await self.plugin.remove('42')
+        self.assertEqual(result['restored'], ['dxgi.dll'])
+        self.assertEqual(result['preserved'], ['ReShade.ini'])
+        self.assertEqual(proxy.read_bytes(), b'original')
+        self.assertEqual((self.game / 'ReShade.ini').read_text(), 'custom')
+
+    def test_bad_model_and_archive_paths(self):
+        import tarfile
+        bad = self.home / main.MODEL_NAME
+        bad.write_bytes(b'invalid')
+        with self.assertRaises(ValueError):
+            main.stage_model(self.game, str(bad), False, None)
+        (self.game / 'escape').symlink_to(self.home)
+        with self.assertRaises(ValueError):
+            main.game_path(self.game, 'escape/file')
+        for i, member in enumerate(('../escape', '/absolute', 'link')):
+            path = self.home / 'bad.tar.gz'
+            with tarfile.open(path, 'w:gz') as archive:
+                info = tarfile.TarInfo(member)
+                if member == 'link':
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = '..'
+                archive.addfile(info)
+            with self.assertRaises(ValueError):
+                main.dnr.unpack(path, self.home / str(i))
+
+    def test_release(self):
+        main.verify_update(ZIP, VERSION)
+        with zipfile.ZipFile(ZIP) as archive:
+            self.assertFalse(any(name.endswith(('.dll', '.bin', '.asi')) for name in archive.namelist()))
+            for path in ('dist/index.js', 'engines.json', 'main.py', 'py_modules/dnr.py', 'LICENSE'):
+                self.assertEqual(archive.read('decky-neural-rendering/' + path), (ROOT / path).read_bytes())
+            self.assertIn(b'bit-bot-bit', archive.read('decky-neural-rendering/LICENSE'))
+
+    async def test_update_staging_and_downgrade_guard(self):
+        digest = main.sha256(ZIP)
+        release = {'tag_name': f'v{VERSION}', 'draft': False, 'prerelease': False, 'assets': [
+            {'name': ZIP.name, 'digest': f'sha256:{digest}', 'size': ZIP.stat().st_size}]}
+        def fetch(url, timeout):
+            if url == f'https://api.github.com/repos/{main.REPOSITORY}/releases/latest':
+                return io.BytesIO(json.dumps(release).encode())
+            self.assertEqual(url, f'https://github.com/{main.REPOSITORY}/releases/download/v{VERSION}/{ZIP.name}')
+            return ZIP.open('rb')
+        with patch('urllib.request.urlopen', side_effect=fetch):
+            self.assertNotIn('version', main.latest_release('99.0.0'))
+            self.assertNotIn('version', await self.plugin.check_update())
+            with patch.object(self.plugin, '_version', return_value='0.1.0'):
+                self.assertEqual((await self.plugin.check_update())['version'], VERSION)
+                with self.assertRaises(ValueError):
+                    await self.plugin.prepare_update('9.9.9')
+                update = await self.plugin.prepare_update(VERSION)
+                staged = Path(update['artifact'].removeprefix('file://'))
+                self.assertEqual(main.sha256(staged), digest)
+                await self.plugin._main()
+                self.assertFalse(staged.exists())
+                release['assets'][0]['digest'] = 'sha256:' + '0' * 64
+                with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                    await self.plugin.prepare_update(VERSION)
+                self.assertFalse(staged.exists())
