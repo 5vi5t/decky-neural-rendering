@@ -1,6 +1,6 @@
 {
   "name": "decky-neural-rendering",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "type": "module",
   "description": "Per-game DLSSNR-AMD profiles and installation for offline Proton games on RDNA 4.",

@@ -85,8 +85,9 @@ function Content() {
   const [status, setStatus] = useState<Status>();
   const [settings, setSettings] = useState<Settings>({});
   const [message, setMessage] = useState("");
-  const [activity, setBusy] = useState("");
-  const busy = job?.running ? `${job.percent}% · ${job.stage}` : activity;
+  const [activity, setActivity] = useState("");
+  const [updating, setUpdating] = useState(false);
+  const busy = !!(job?.running || activity || updating);
   const [release, setRelease] = useState<Release>({});
   const [checking, setChecking] = useState(false);
   const [updateMessage, setUpdateMessage] = useState("");
@@ -96,7 +97,7 @@ function Content() {
   const target = targets.find(t => t.exe === exe);
   const installed = status?.manifest;
   const dirty = Object.keys(settings).some(k => settings[k] !== status?.settings[k]);
-  const blocked = !!busy || dirty;
+  const blocked = busy || dirty;
   const selected = mode === "Auto" ? target?.automatic : mode;
   const incompatible = selected === "OptiScaler" && target?.architecture === "x86";
   const showConnect = !!runtime.current && (installed ? installed.engine !== runtime.current : !!target);
@@ -108,14 +109,14 @@ function Content() {
   }
   async function run(label: string, action: () => Promise<void>, track = false, global = false) {
     if (busy) return;
-    setBusy(label); setGlobalAction(global);
+    setActivity(label); setGlobalAction(global);
     if (global) setEngineNote(""); else setMessage("");
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
         const info = await progress();
-        if (active && info.stage) setBusy(`${info.percent}% · ${info.stage}`);
+        if (active && info.stage) setActivity(`${info.percent}% · ${info.stage}`);
       } catch { /* Older Loader: keep the current activity label. */ }
       if (active) timer = setTimeout(poll, 600);
     };
@@ -124,7 +125,7 @@ function Content() {
       const error = `${label} ${reason(e)}`;
       if (global) setEngineNote(error); else notify(error);
     }
-    finally { active = false; clearTimeout(timer!); setBusy(""); }
+    finally { active = false; clearTimeout(timer!); setActivity(""); }
   }
   async function checkPlugin() {
     if (checking || busy) return;
@@ -142,7 +143,7 @@ function Content() {
   }
   async function updatePlugin() {
     if (blocked || checking || !release.version) return;
-    setBusy("Verifying plugin…");
+    setUpdating(true);
     setUpdateMessage("Downloading and verifying plugin…");
     try {
       const update = await within(prepareUpdate(release.version), 100);
@@ -151,7 +152,7 @@ function Content() {
       setUpdateMessage("Confirm the update in Decky. If cancelled, select Update plugin again.");
     } catch (e) {
       setUpdateMessage(`Update failed: ${e instanceof Error ? e.message : String(e)}`);
-    } finally { setBusy(""); }
+    } finally { setUpdating(false); }
   }
   async function select(id: string) {
     setAppid(id); setStatus(undefined); setExe(""); setReplace(false);
@@ -256,17 +257,17 @@ function Content() {
     return next;
   });
   const slider = (key: string, label: string, max = 2, min = 0) =>
-    <Row><SliderField {...stacked} label={label} disabled={!!busy} value={Number(settings[key])} min={min} max={max} step={0.05}
+    <Row><SliderField {...stacked} label={label} disabled={busy} value={Number(settings[key])} min={min} max={max} step={0.05}
       showValue editableValue onChange={value => change(key, String(value))} /></Row>;
-  const toggle = (key: string, label: string) => <Row><ToggleField {...stacked} label={label} disabled={!!busy}
+  const toggle = (key: string, label: string) => <Row><ToggleField {...stacked} label={label} disabled={busy}
     checked={settings[key] === "1"} onChange={on => change(key, on ? "1" : "0")} /></Row>;
   const choice = (key: string, label: string, options: Settings) =>
-    <Row><DropdownItem {...stacked} label={label} disabled={!!busy} rgOptions={Object.entries(options).map(([data, label]) => ({label, data}))}
+    <Row><DropdownItem {...stacked} label={label} disabled={busy} rgOptions={Object.entries(options).map(([data, label]) => ({label, data}))}
       selectedOption={settings[key]} onChange={({data}) => change(key, data)} /></Row>;
-  const saveButton = <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => void run("Applying profile…", () => save(false))}>Save & apply</ButtonItem></Row>;
-  const gameMessage = (!globalAction && busy) || message;
-  const engineMessage = (globalAction && busy) || engineNote;
-  const installButton = <Row><ButtonItem {...stacked} disabled={!!busy}
+  const saveButton = <Row><ButtonItem {...stacked} disabled={busy} onClick={() => void run("Applying profile…", () => save(false))}>Save & apply</ButtonItem></Row>;
+  const gameMessage = (!globalAction && activity) || message;
+  const engineMessage = job?.running ? `${job.percent}% · ${job.stage}` : (globalAction && activity) || engineNote;
+  const installButton = <Row><ButtonItem {...stacked} disabled={busy}
     onClick={() => installGlobal()}>{engine === "latest" ? "Install latest" : `Install ${engine}`}</ButtonItem></Row>;
   const connect = <>
     <Note>Offline only. Never use with anti-cheat.</Note>
@@ -280,22 +281,22 @@ function Content() {
       <Note>{runtime.current ? `${runtime.current} · models installed` : "RDNA 4 · RX 9000 only"}</Note>
       {!advanced && engineMessage && <Note>{engineMessage}</Note>}
       {!runtime.current && !advanced && installButton}
-      <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => void run("Checking engine…", findEngine, false, true)}>
+      <Row><ButtonItem {...stacked} disabled={busy} onClick={() => void run("Checking engine…", findEngine, false, true)}>
         Check for engine updates
       </ButtonItem></Row>
-      {runtime.current && upgrade.version && <Row><ButtonItem {...stacked} disabled={!!busy}
+      {runtime.current && upgrade.version && <Row><ButtonItem {...stacked} disabled={busy}
         onClick={() => installGlobal(upgrade.version)}>Update engine · {upgrade.version}</ButtonItem></Row>}
-      <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => {
+      <Row><ButtonItem {...stacked} disabled={busy} onClick={() => {
         changeDraft({ ...defaults, advanced: !advanced });
       }}>{advanced ? "Hide advanced" : "Advanced · choose version"}</ButtonItem></Row>
       {advanced && <>
-        <Row><DropdownItem {...stacked} label="DLSSNR-AMD version" disabled={!!busy} selectedOption={engine}
+        <Row><DropdownItem {...stacked} label="DLSSNR-AMD version" disabled={busy} selectedOption={engine}
           rgOptions={[{label: "Latest tested", data: "latest"}, ...versions.map(data => ({label: data, data}))]}
           onChange={({data}) => changeDraft({ advanced: true, engine: data })} /></Row>
         {engineMessage && <Note>{engineMessage}</Note>}
         {installButton}
         {local && <Note>{local}</Note>}
-        <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => void run("Choosing model…", async () => {
+        <Row><ButtonItem {...stacked} disabled={busy} onClick={() => void run("Choosing model…", async () => {
           if (local) changeDraft({ local: "" });
           else {
             const file = await openFilePicker(FileSelectionType.FILE, runtime.home, true, true, undefined, ["dll", "zip"]);
@@ -314,19 +315,19 @@ function Content() {
       {game && status && !installed && <>
         {game.account ? <>
           {target && <Note>{target.exe}</Note>}
-          <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => void run("Choosing EXE…", chooseExe)}>Choose game EXE</ButtonItem></Row>
+          <Row><ButtonItem {...stacked} disabled={busy} onClick={() => void run("Choosing EXE…", chooseExe)}>Choose game EXE</ButtonItem></Row>
         </> : !targets.length ? <Note>No compatible Windows executable found.</Note> :
-          <Row><DropdownItem {...stacked} label="Game executable" disabled={!!busy} selectedOption={exe}
+          <Row><DropdownItem {...stacked} label="Game executable" disabled={busy} selectedOption={exe}
             rgOptions={targets.map(t => ({ label: `${t.exe.slice(game.install_dir.length + 1)} · ${t.architecture}`, data: t.exe }))}
             onChange={({data}) => { setExe(data); setReplace(false); }} /></Row>}
         {target && <>
-          <Row><DropdownItem {...stacked} label="Mode" disabled={!!busy} selectedOption={mode}
+          <Row><DropdownItem {...stacked} label="Mode" disabled={busy} selectedOption={mode}
             rgOptions={["Auto", "OptiScaler", "ReShade"].map(data => ({ label: data, data }))}
             onChange={({data}) => setMode(data)} /></Row>
           {mode === "Auto" && <Note>Auto → {selected}</Note>}
           {incompatible && <Note>OptiScaler needs x64. Choose Auto or ReShade.</Note>}
           {(advanced || replace || /backup and replace/i.test(message)) &&
-            <Row><ToggleField {...stacked} label="Back up & replace conflicts" disabled={!!busy} checked={replace} onChange={setReplace} /></Row>}
+            <Row><ToggleField {...stacked} label="Back up & replace conflicts" disabled={busy} checked={replace} onChange={setReplace} /></Row>}
           {showConnect ? connect : <Note>Install DLSSNR-AMD above first.</Note>}
         </>}
       </>}
@@ -359,14 +360,14 @@ function Content() {
         {toggle("FixedNoisePattern", "Fixed Noise Pattern")}{toggle("InputHistory", "Input History")}
         {toggle("History16", "16-bit History")}{slider("FrameBlending", "Frame Blending", 1)}
         {saveButton}
-        {dirty && <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => setSettings(status!.settings)}>Discard edits</ButtonItem></Row>}
-        <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => void run("Resetting…", () => save(true))}>Reset profile</ButtonItem></Row>
+        {dirty && <Row><ButtonItem {...stacked} disabled={busy} onClick={() => setSettings(status!.settings)}>Discard edits</ButtonItem></Row>}
+        <Row><ButtonItem {...stacked} disabled={busy} onClick={() => void run("Resetting…", () => save(true))}>Reset profile</ButtonItem></Row>
       </PanelSection>
     </>}
     <PanelSection title={`Plugin updates · ${runtime.version}`}>
-      <Note>{updateMessage || busy || "Check for a newer plugin version. Game files stay unchanged."}</Note>
+      <Note>{updateMessage || "Check for a newer plugin version. Game files stay unchanged."}</Note>
       {dirty && <Note>Save or discard profile edits before installing an update.</Note>}
-      <Row><ButtonItem {...stacked} disabled={checking || !!busy} onClick={checkPlugin}>Check GitHub for updates</ButtonItem></Row>
+      <Row><ButtonItem {...stacked} disabled={checking || busy} onClick={checkPlugin}>Check GitHub for updates</ButtonItem></Row>
       {release.version && <Row><ButtonItem {...stacked} disabled={blocked} label="Confirm in Decky"
         onClick={updatePlugin}>Update plugin · {release.version}</ButtonItem></Row>}
     </PanelSection>
