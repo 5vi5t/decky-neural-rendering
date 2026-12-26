@@ -97,6 +97,50 @@ export async function configureLaunch(appid: string, installing: boolean, desire
   }
 }
 
+// A reconnection must not commit new files and only then discover that
+// Steam rejected the new layer path. Verify first; undo on deployment failure.
+export async function reconnect<T>(game: Game, previous: string, desired: string, deploy: () => Promise<T>) {
+  const {appid} = game;
+  const shortcut = appid.startsWith("shortcut-");
+  const id = Number(appid.split("-").pop());
+  const key = `dnr.launch.${appid}`;
+  if (shortcut && !game.shortcut) {
+    return {result: await deploy(), launch: `Set wrapper options manually: ${desired}`};
+  }
+  if (shortcut && game.account !== accountId()) throw new Error("Check the active Steam account.");
+  const current = await readOptions(id, shortcut);
+  if (current === desired) return {result: await deploy(), launch: "Steam launch options already set."};
+  const owned = localStorage.getItem(key);
+  if (current && current !== owned) {
+    const prefix = desired.split("%command%")[0].trim();
+    if (previous !== desired && !(current.includes(prefix) && current.includes("%command%"))) {
+      throw new Error(`Custom Steam options kept. Merge first: ${desired}`);
+    }
+    return {result: await deploy(), launch: `Custom options kept. Check: ${desired}`};
+  }
+  async function write(value: string) {
+    if (shortcut) await SteamClient.Apps.SetShortcutLaunchOptions(id, value);
+    else await SteamClient.Apps.SetAppLaunchOptions(id, value);
+    await readOptions(id, shortcut, value);
+  }
+  try {
+    await write(desired);
+    localStorage.setItem(key, desired);
+    return {result: await deploy(), launch: "Steam launch options updated."};
+  } catch (error) {
+    try {
+      const now = await readOptions(id, shortcut);
+      if (now === desired) await write(current);
+      else if (now !== current) throw new Error("Options changed externally");
+      if (owned) localStorage.setItem(key, owned);
+      else localStorage.removeItem(key);
+    } catch {
+      throw new Error(`${String(error)} Steam rollback not confirmed. Check launch options: ${current || "(empty)"}`);
+    }
+    throw error;
+  }
+}
+
 export type Update = { version: string; artifact: string; hash: string };
 
 export async function promptUpdate(update: Update) {

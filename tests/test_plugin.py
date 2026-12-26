@@ -180,6 +180,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
                 (data / (k + '.bin')).write_bytes(k.encode())
             (result / 'dxgi.dll').write_text(arch + mode + package['x86_64']['sha256'])
             (result / main.INI).write_text(TEMPLATE)
+            (result / (mode + '.ini')).write_text(mode)
             return result
         base = {k: hashlib.sha256(k.encode()).hexdigest() for k in main.dnr.BASE}
         self.enterContext(patch.object(main.dnr, 'BASE', base))
@@ -188,6 +189,95 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.prepare = self.enterContext(patch.object(main.dnr, 'prepare', side_effect=stage))
         self.remote = self.enterContext(patch.object(main.dnr, 'newer', return_value={}))
         return self.plugin._catalog()
+
+    def unreal_game(self):
+        folder = self.game / 'Project/Binaries/Win64'
+        folder.mkdir(parents=True)
+        shipping = folder / 'Project-Win64-Shipping.EXE'
+        for path in (shipping, folder / 'CrashReportClient.exe', self.game / 'Launcher.exe',
+                     self.game / 'A-Shipping.exe'):
+            path.write_bytes(self.exe.read_bytes())
+        return shipping
+
+    async def test_recommendations_and_managed_shortcut_picker(self):
+        shipping = self.unreal_game()
+        targets = (await self.plugin.get_status('42'))['targets']
+        self.assertEqual(targets[0]['exe'], str(shipping))
+        self.assertEqual(targets[0]['label'], 'Recommended')
+        self.assertEqual({Path(t['exe']).name for t in targets[1:] if t['label'] == 'Launcher'},
+                         {'Game.EXE', 'Launcher.exe', 'A-Shipping.exe'})
+        self.assertNotIn('CrashReportClient', str(targets))
+        sid = 'shortcut-7-3300000000'
+        self.shortcuts(7, (3300000000, 'Game', self.exe.name))
+        self.assertEqual((await self.plugin.get_status(sid))['targets'][0]['exe'], str(shipping))
+        _, fixed = self.fake_archives()
+        await self.plugin.install_engine(fixed)
+        await self.plugin.attach_game(sid, str(self.exe), 'Auto', False, fixed)
+        self.assertEqual((await main.Plugin().get_status(sid))['manifest']['exe'], str(self.exe))
+        with self.assertRaises(ValueError):
+            await self.plugin.pick_exe(sid, str(self.game / 'missing.exe'))
+        other = str(self.second / 'Second.exe')
+        await self.plugin.pick_exe(sid, other)
+        await self.plugin.attach_game(sid, other, 'Auto', False, fixed)
+        self.assertEqual(main.Plugin()._installed(sid)['exe'], other)
+        self.assertFalse(self.ini.exists())
+
+    async def test_reconnect_offline_move_switch_and_undo(self):
+        shipping = self.unreal_game()
+        quality, _ = self.fake_archives()
+        p = self.plugin
+        await p.install_engine(quality)
+        old, new = self.game / 'dxgi.dll', shipping.parent / 'dxgi.dll'
+        old.write_bytes(b'old original')
+        new.write_bytes(b'new original')
+        with patch.object(main.dnr, 'https_open', side_effect=AssertionError('network')):
+            await p.attach_game('42', str(self.exe), 'ReShade', True, quality)
+            await p.save_settings('42', {'Intensity': '.65', 'NeuralUplift': '0', 'Style': '2'})
+            before = p._installed('42')
+            launch = await p.launch_for('42', str(shipping), 'ReShade', quality)
+            self.assertNotEqual(before['launch'], launch)
+            self.assertIn(str(shipping.parent), launch)
+            def snapshot():
+                return {f: f.read_bytes() for f in self.game.rglob('*') if f.is_file()}
+            previous = snapshot()
+            args = ('42', str(shipping), 'ReShade', True, quality, launch)
+            with self.assertRaisesRegex(ValueError, 'backup and replace'):
+                await p.attach_game(*args[:3], False, quality)
+            with self.assertRaisesRegex(ValueError, 'Launch options changed'):
+                await p.attach_game(*args[:-1], before['launch'])
+            with patch.object(p, '_save_manifest', side_effect=OSError('full')):
+                with self.assertRaisesRegex(OSError, 'full'):
+                    await p.attach_game(*args)
+            self.assertEqual(snapshot(), previous)
+            self.assertEqual(p._installed('42'), before)
+            real = main.copy_to
+            def fail(src, dest):
+                if dest == new:
+                    raise OSError('copy failure')
+                real(src, dest)
+            with patch.object(main, 'copy_to', side_effect=fail):
+                with self.assertRaisesRegex(OSError, 'copy failure'):
+                    await p.attach_game(*args)
+            self.assertEqual(snapshot(), previous)
+            await p.attach_game(*args)
+            self.assertEqual(old.read_bytes(), b'old original')
+            self.assertFalse(self.ini.exists())
+            self.assertEqual(p._installed('42')['launch'], launch)
+            await p.attach_game('42', str(shipping), 'OptiScaler', False, quality)
+            self.assertNotIn('VK_ADD_LAYER_PATH', p._installed('42')['launch'])
+            self.assertFalse((shipping.parent / 'ReShade.ini').exists())
+            self.assertTrue((shipping.parent / 'OptiScaler.ini').is_file())
+            await p.attach_game('42', str(shipping), 'Auto', False, quality)
+            self.assertEqual(p._installed('42')['request'], 'Auto')
+            self.assertEqual(p._installed('42')['mode'], 'ReShade')
+            self.assertFalse((shipping.parent / 'OptiScaler.ini').exists())
+            ini = (shipping.parent / main.INI).read_text()
+            for setting in ('NRIntensity = 0.65', 'NeuralUplift = 0', 'NRStyle = 2'):
+                self.assertIn(setting, ini)
+            await p.remove('42')
+            self.assertEqual(new.read_bytes(), b'new original')
+            self.model.assert_called_once()
+            self.assertEqual(self.fetch.call_count, 2)
 
     async def test_global_once_restart_and_offline_two_games(self):
         catalog = self.fake_archives()
@@ -360,6 +450,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('[RenoDX]\nEnabled = 1\nNeuralUplift = 0', self.ini.read_text())
         self.assertEqual((await self.plugin.live_status('42'))['state'], 'unconfirmed')
         self.assertIsNone(await self.plugin.live_status('43'))
+        await self.plugin.save_settings('42', {'Intensity': '.8'})
         with log.open('a') as f:
             f.write(event)
         self.assertEqual((await self.plugin.live_status('42'))['state'], 'confirmed')
@@ -522,6 +613,10 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
             for path in ('dist/index.js', 'engines.json', 'main.py', 'py_modules/dnr.py', 'py_modules/dnr_library.py', 'py_modules/dnr_runtime.py', 'LICENSE'):
                 self.assertEqual(archive.read('decky-neural-rendering/' + path), (ROOT / path).read_bytes())
             self.assertIn(b'bit-bot-bit', archive.read('decky-neural-rendering/LICENSE'))
+            for name in ('plugin.json', 'package.json', 'README.md', 'dist/index.js'):
+                content = archive.read('decky-neural-rendering/' + name)
+                for text in (b'AMD RDNA 4 only (Radeon RX 9000)', b'Steam Machine (RDNA 3)', b'Steam Deck (RDNA 2)'):
+                    self.assertIn(text, content, name)
 
     async def test_update_without_api_quota(self):
         metadata = ZIP.with_name('update.json').read_bytes()

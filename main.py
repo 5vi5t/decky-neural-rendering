@@ -174,12 +174,6 @@ def copy_to(source, path):
         shutil.copy2(source, temp)
 
 
-def restore(saved, path):
-    if saved.is_file():
-        copy_to(saved, path)
-    else:
-        path.unlink(missing_ok=True)
-
 
 ROUTES = (('x86_64', 'ReShade'), ('x86_64', 'OptiScaler'), ('x86', 'ReShade'))
 
@@ -187,6 +181,9 @@ ROUTES = (('x86_64', 'ReShade'), ('x86_64', 'OptiScaler'), ('x86', 'ReShade'))
 def require_closed(appid, exe):
     # Steam's RunningApps is checked in the UI. Also catch Proton starting
     # during staging and direct launches with the full executable path.
+    path = Path(exe)
+    if path.is_file() and next(dnr_runtime.processes([path], {}), None):
+        raise ValueError('Close the game, then try again.')
     steam_id = appid.split('-')[-1].encode()
     ids = {key + steam_id for key in (b'SteamAppId=', b'SteamGameId=')}
     paths = {os.fsencode(exe), os.fsencode('Z:' + exe.replace('/', chr(92)))}
@@ -329,47 +326,73 @@ class Plugin:
     def _targets(self, game: dict[str, Any]) -> list[dict[str, str]]:
         direct = 'shortcut' in game
         if direct:
-            # Never recursively scan the parent of an arbitrary shortcut (e.g.
-            # /usr/bin, a user's home, or a folder shared by several games).
+            # Explicit paths only for wrappers. For a direct shortcut, also
+            # check conventional Unreal siblings, never rglob a shared parent.
             record = self._read_manifest(game['appid'])
-            picked = self._picked.get(game['appid'])
-            path = record['exe'] if record else picked or game['shortcut']
-            if not path or not Path(path).is_absolute():
-                return []
-            exe = Path(path)
-            if exe.is_symlink() or exe.suffix.casefold() != '.exe' or not exe.is_file():
-                return []
-            exe = exe.resolve()
-            root = exe.parent
-            if root.stat().st_uid != Path(decky.DECKY_USER_HOME).stat().st_uid or not os.access(root, os.W_OK):
-                return []
-            candidates = [exe]
+            paths = [self._picked.get(game['appid']), record['exe'] if record else None, game['shortcut']]
+            candidates = [Path(p) for p in paths if p and Path(p).is_absolute()]
+            root = Path(game['install_dir']).resolve() if game['shortcut'] else None
+            home = Path(decky.DECKY_USER_HOME)
+            if root and root.is_dir() and root != home.resolve() and root.stat().st_uid == home.stat().st_uid:
+                candidates.extend(p for p in dnr_runtime.unreal_targets(root)
+                                  if p.name.lower().endswith('-win64-shipping.exe'))
+            candidates = list(dict.fromkeys(candidates))
         else:
             root = Path(game['install_dir']).resolve()
             candidates = root.rglob('*.[eE][xX][eE]')
         result: list[dict[str, str]] = []
         hints = {"nvngx_dlss.dll", "libxess.dll", "libxess_dx11.dll", "ffx_fsr2_api_x64.dll",
                  "ffx_fsr3upscaler_x64.dll", "amd_fidelityfx_dx12.dll", "sl.dlss.dll"}
-        dlls = root.glob('*.[dD][lL][lL]') if direct else root.rglob('*.[dD][lL][lL]')
-        hint = next((p.name for p in dlls
-                     if p.name.lower() in hints and p.is_file() and not p.is_symlink()
-                     and 'optiscaler' not in (part.lower() for part in p.parts)), '')
-        ignored = ("crashreport", "easyanticheat", "eac_launcher", "uninstall", "setup", "launcher", "redist")
+
+        def hint_in(dlls):
+            return next((p.name for p in dlls
+                         if p.name.lower() in hints and p.is_file() and not p.is_symlink()
+                         and 'optiscaler' not in (part.lower() for part in p.parts)), '')
+
+        hint = '' if direct or root is None else hint_in(root.rglob('*.[dD][lL][lL]'))
+        ignored = ('crashreport', 'easyanticheat', 'eac_launcher', 'uninstall', 'setup', 'redist', 'prereq')
         for executable in candidates:
-            if len(result) >= 80:
-                break
             lowered = executable.name.casefold()
-            if any(token in lowered for token in ignored) or executable.is_symlink() or not executable.is_file():
+            if (not lowered.endswith('.exe') or any(token in lowered for token in ignored)
+                    or executable.is_symlink() or not executable.is_file()):
                 continue
             architecture = pe_architecture(executable)
             if not architecture:
                 continue
-            directory = executable.parent.resolve()
-            if root != directory and root not in directory.parents:
+            executable = executable.resolve()
+            directory = executable.parent
+            if direct:
+                if directory.stat().st_uid != home.stat().st_uid or not os.access(directory, os.W_OK):
+                    continue
+                hint = hint_in(directory.glob('*.[dD][lL][lL]'))
+            elif root != directory and root not in directory.parents:
                 continue
-            result.append({"exe": str(executable), "directory": str(directory), "architecture": architecture,
-                           "hint": hint, "automatic": dnr.choose("Auto", architecture, hint)})
-        return sorted(result, key=lambda item: ("-shipping.exe" not in item["exe"].lower(), item["exe"].casefold()))
+            result.append({'exe': str(executable), 'directory': str(directory), 'architecture': architecture,
+                           'hint': hint, 'automatic': dnr.choose('Auto', architecture, hint)})
+
+        def unreal(path):
+            return (path.parent.as_posix().casefold().endswith('/binaries/win64')
+                    and path.name.casefold().endswith('-shipping.exe'))
+
+        has_unreal = any(unreal(Path(item['exe'])) for item in result)
+        names = {game['name'].casefold(), root.name.casefold() if root else ''}
+
+        def rank(item):
+            path = Path(item['exe'])
+            name = path.name.casefold()
+            launcher = 'launcher' in name or (has_unreal and path.parent == root)
+            if launcher:
+                item['label'] = 'Launcher'
+            helper = any(token in name for token in ('helper', 'crash', 'unins0', 'updater', 'benchmark'))
+            shipping = 0 if name.endswith('-win64-shipping.exe') else 1
+            return (shipping if unreal(path) else 2,
+                    launcher, helper, not name.endswith('-shipping.exe'), path.stem.casefold() not in names,
+                    path.parent != root, item['architecture'] != 'x86_64', str(path).casefold(), str(path))
+
+        result.sort(key=rank)
+        if result and 'label' not in result[0]:
+            result[0]['label'] = 'Recommended'
+        return result
 
     def _target(self, appid: str, exe: str) -> tuple[dict[str, Any], dict[str, str]]:
         game = self._game(appid)
@@ -441,15 +464,15 @@ class Plugin:
     async def pick_exe(self, appid: str, path: str):
         async with self._lock:
             game = await asyncio.to_thread(self._game, appid)
-            if 'shortcut' not in game or self._read_manifest(appid):
-                raise ValueError('Choose an unmanaged non-Steam shortcut')
+            if 'shortcut' not in game:
+                raise ValueError('Choose a non-Steam shortcut')
             # Only the explicit picker may extend the target allowlist. _attach
             # still re-checks the exact file, path and PE architecture twice.
             previous = self._picked.get(appid)
             self._picked[appid] = path
             try:
                 status = await asyncio.to_thread(self._status, appid)
-                if not status['targets']:
+                if not any(t['exe'] == path for t in status['targets']):
                     raise ValueError('Select the actual Windows game EXE in a writable game folder')
                 return status
             except Exception:
@@ -464,6 +487,7 @@ class Plugin:
             manifest = self._read_manifest(appid)
             if not manifest:
                 raise ValueError("No managed installation exists for this game")
+            await asyncio.to_thread(require_closed, appid, manifest['exe'])
             result = await asyncio.to_thread(self._remove_files, manifest)
             self._manifest_path(appid).unlink()
             self._switches.pop(appid, None)
@@ -504,7 +528,7 @@ class Plugin:
             if switch is not None:
                 settings['NeuralUplift'] = switch
         return {'installed': True, 'manifest': {k: v for k, v in record.items() if k != 'files'},
-                'missing': len(missing), 'settings': settings}
+                'targets': self._targets(self._game(appid)), 'missing': len(missing), 'settings': settings}
 
     async def get_status(self, appid):
         async with self._lock:
@@ -563,7 +587,10 @@ class Plugin:
             with atomic_file(path) as temp:
                 temp.write_text(json.dumps(previous))
             raise
-        self._switches[appid] = (time.monotonic(), ini.parent, position, requested, prior != requested)
+        # A subsequent slider write must not erase a pending ON/OFF acknowledgement.
+        last = self._switches.get(appid)
+        if prior != requested or not last or last[3] != requested or not last[4]:
+            self._switches[appid] = (time.monotonic(), ini.parent, position, requested, prior != requested)
         return {'settings': settings}
 
     async def save_settings(self, appid, settings):
@@ -584,61 +611,95 @@ class Plugin:
         (stage / INI).write_text(text)
         (stage / 'dlssnr-amd/dlssnr-amd.default.ini').write_text(text)
         assets = {str(f.relative_to(stage)): f for f in stage.rglob('*') if f.is_file()}
-        prior = {item['path']: item['sha256'] for item in old['files']} if old else {}
+        source = Path(old['directory']) if old else directory
+        originals = Path(old['backup']) if old else None
+        prior = {game_path(source, e['path']): e for e in old['files']} if old else {}
         # Never replace the game's own Vulkan loader (matches upstream install.sh).
-        if 'vulkan-1.dll' not in prior and (directory / 'vulkan-1.dll').exists():
+        loader = directory / 'vulkan-1.dll'
+        if loader not in prior and loader.exists():
             assets.pop('vulkan-1.dll', None)
-        if old:
-            backup = Path(old['backup'])
-        else:
-            parent = self._data() / 'backups' / appid
-            parent.mkdir(parents=True, exist_ok=True)
-            backup = Path(tempfile.mkdtemp(dir=parent))
+        incoming = {game_path(directory, rel): rel for rel in assets}
+        parent = self._data() / 'backups' / appid
+        parent.mkdir(parents=True, exist_ok=True)
+        # Keep each generation's originals separate, especially when both
+        # directories have a pre-existing dxgi.dll or a route is re-added.
+        backup = Path(tempfile.mkdtemp(dir=parent))
         entries = []
         manifest = {**info, 'format': MANIFEST_VERSION, 'appid': appid, 'name': game['name'],
                     **target, 'files': entries, 'backup': str(backup)}
-        # Stage a rollback copy, never replace original backups on an upgrade.
         self._report('Checking existing files', 83)
-        paths = sorted(set(assets) | set(prior))
-        rollback = work / 'rollback'
-        changed = []
-        kept = set()
-        for rel in paths:
-            path = game_path(directory, rel)
-            if not path.exists():
-                continue
-            if not path.is_file():
-                raise ValueError(f'Cannot replace {rel}')
-            if rel in prior:
-                if sha256(path) != prior[rel]:
-                    if rel in ('ReShade.ini', 'ReShadePreset.ini', 'OptiScaler.ini') and rel in assets:
-                        kept.add(rel)
-                        entries.append({'path': rel, 'sha256': prior[rel]})
-                        continue
-                    raise ValueError(f'Externally edited {rel}; back it up and restore before updating')
-            elif not replace or old:
-                raise ValueError(f'{rel} already exists. Enable backup and replace or move it first.')
-            copy_to(path, rollback / rel)
-            if rel not in prior:
-                copy_to(path, backup / rel)
+        plan = []
+        undo = []
         try:
-            for i, rel in enumerate(paths):
-                if rel in kept:
-                    continue
-                self._report('Installing ' + info['mode'], 86 + int(i * 13 / len(paths)))
-                path = game_path(directory, rel)
-                if rel in assets:
-                    copy_to(assets[rel], path)
-                    changed.append(rel)
-                    entries.append({'path': rel, 'sha256': sha256(path)})
+            # Prepare every conflict/backup before touching either directory.
+            for path in sorted(prior.keys() | incoming.keys()):
+                entry = prior.get(path)
+                rel = incoming.get(path)
+                original = originals / entry['path'] if entry else None
+                if path.exists():
+                    if not path.is_file():
+                        raise ValueError(f'Cannot replace {path.name}')
+                    if entry and sha256(path) != entry['sha256']:
+                        if entry['path'] not in ('ReShade.ini', 'ReShadePreset.ini', 'OptiScaler.ini'):
+                            raise ValueError(f"Externally edited {entry['path']}; back it up and restore before updating")
+                        if rel:
+                            entries.append(entry)
+                            if original and original.is_file():
+                                copy_to(original, backup / rel)
+                        continue  # preserve host preferences, even when leaving that host
+                    if not entry:
+                        if not replace:
+                            raise ValueError(f'{rel} already exists. Enable backup and replace or move it first.')
+                        original = path
+                if rel:
+                    if original and original.is_file():
+                        copy_to(original, backup / rel)
+                    plan.append((path, assets[rel]))
+                    entries.append({'path': rel, 'sha256': sha256(assets[rel])})
                 else:
-                    restore(backup / rel, path)
-                    changed.append(rel)
-            self._save_manifest(manifest)
+                    plan.append((path, original if original and original.is_file() else None))
+
+            def guard():
+                if old:
+                    require_closed(appid, old['exe'])
+                if not old or old['exe'] != target['exe']:
+                    require_closed(appid, target['exe'])
+
+            guard()
+            for i, (path, replacement) in enumerate(plan):
+                self._report('Installing ' + info['mode'], 86 + int(i * 13 / len(plan)))
+                game_path(directory if path in incoming else source, str(path))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # Same-filesystem renames keep rollback possible even on ENOSPC.
+                saved = None
+                if path.exists():
+                    saved = path.with_name('.dnr-' + uuid.uuid4().hex)
+                    path.replace(saved)
+                undo.append((path, saved))
+                if replacement:
+                    copy_to(replacement, path)
+            guard()
+            self._save_manifest(manifest)  # atomic commit point
         except Exception:
-            for rel in reversed(changed):
-                restore(rollback / rel, game_path(directory, rel))
+            errors = []
+            for path, saved in reversed(undo):
+                try:
+                    if saved:
+                        saved.replace(path)
+                    else:
+                        path.unlink(missing_ok=True)
+                except OSError as exc:
+                    errors.append(str(exc))
+            if errors:
+                raise RuntimeError('Incomplete rollback: ' + '; '.join(errors))
+            shutil.rmtree(backup, ignore_errors=True)
             raise
+        for _, saved in undo:
+            if saved:
+                try:
+                    saved.unlink()
+                except OSError:
+                    pass  # cleanup cannot invalidate a committed connection
         self._switches.pop(appid, None)
         self._report('Complete', 100)
         return {'message': f"Connected · {info['mode']} · {info['engine']}.", 'launch': info['launch']}
@@ -804,7 +865,22 @@ class Plugin:
             return {**self._engine_job, **self._progress}
         return self._engine_job
 
-    def _attach(self, appid, exe, request, replace, version):
+    def _launch_for(self, appid, exe, request, version):
+        old = self._installed(appid)
+        _, target = self._target(appid, exe)
+        require_closed(appid, old['exe'])
+        require_closed(appid, exe)
+        cache = self._cache()
+        if not cache or version != cache['version']:
+            raise ValueError('Install the engine or refresh the menu first.')
+        mode = dnr.choose(request, target['architecture'], target['hint'])
+        return dnr.launch(Path(target['directory']), mode, cache['layers'])
+
+    async def launch_for(self, appid, exe, mode, version):
+        async with self._lock:
+            return await asyncio.to_thread(self._launch_for, appid, exe, mode, version)
+
+    def _attach(self, appid, exe, request, replace, version, expected=None):
         self._report('Checking game', 1)
         old = self._read_manifest(appid)
         game, target = self._target(appid, exe)
@@ -812,12 +888,11 @@ class Plugin:
         arch = target['architecture']
         mode = dnr.choose(request, arch, target['hint'])
         require_closed(appid, exe)
+        if expected is not None and not old:
+            raise ValueError('Connection changed. Refresh the menu first.')
         if old:
-            if exe != old['exe'] or str(directory) != old['directory'] or arch != old['architecture'] or mode != old['mode']:
-                raise ValueError('Remove this integration before changing game or mode')
-            if version == old['engine']:
-                raise ValueError('Already connected')
-        else:
+            require_closed(appid, old['exe'])
+        if not old or str(directory) != old['directory']:
             for record in (self._data() / 'installs').glob('*.json'):
                 if json.loads(record.read_text())['directory'] == str(directory):
                     raise ValueError('This directory is managed for another game')
@@ -828,8 +903,10 @@ class Plugin:
         cache = self._cache()
         if not cache or version != cache['version']:
             raise ValueError('Install the engine or refresh the menu first.')
-        info = dict(mode=mode, engine=version, layers=cache['layers'],
+        info = dict(mode=mode, request=request, engine=version, layers=cache['layers'],
                     launch=dnr.launch(directory, mode, cache['layers']))
+        if expected is not None and expected != info['launch']:
+            raise ValueError('Launch options changed. Refresh and retry.')
         route = f'{arch}-{mode}'
         template = self._data() / cache['folder'] / route
         with tempfile.TemporaryDirectory(dir=self._data()) as temp:
@@ -844,11 +921,10 @@ class Plugin:
                 with src.open('rb') as stream:
                     verified_copy(stream, dst, entry['size'], entry['sha256'])
                 shutil.copymode(src, dst)
-            if self._target(appid, exe)[1]['architecture'] != arch:
+            if self._target(appid, exe)[1] != target:
                 raise ValueError('Game changed while preparing')
-            require_closed(appid, exe)
             return self._deploy(game, target, stage, info, replace, old, work)
 
-    async def attach_game(self, appid, exe, mode, backup_replace, version):
+    async def attach_game(self, appid, exe, mode, backup_replace, version, expected=None):
         async with self._lock:
-            return await asyncio.to_thread(self._attach, appid, exe, mode, backup_replace is True, version)
+            return await asyncio.to_thread(self._attach, appid, exe, mode, backup_replace is True, version, expected)

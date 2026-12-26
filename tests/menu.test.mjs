@@ -14,13 +14,15 @@ const controls = ['ButtonItem', 'ToggleField', 'SliderField', 'DropdownItem'];
 test('QAM: global install and update without games, then connect a shortcut and switch offline', async () => {
   const actions = [], messages = [], running = [];
   const game = {appid: shortcut, account: '7', name: 'Third party', shortcut: ''};
-  const target = {exe, architecture: 'x86_64', automatic: 'ReShade', hint: ''};
+  const target = {exe, label: 'Recommended', architecture: 'x86_64', automatic: 'ReShade', hint: ''};
+  const launcher = {...target, label: 'Launcher', exe: '/games/Very long title/Game.exe'};
   let manifest, current = '', library = [];
   const rpc = {
     list_games: () => ({games: library}),
     engine_status: () => ({current, engines: [fixed, quality], home: '/home', version: '0.5.0'}),
     get_status: id => ({settings: {Model: 'CC_SMALL_FP8_OPTIMIZED', Style: '0'}, manifest,
-      targets: id === shortcut ? [] : [target]}),
+      targets: id === shortcut && !manifest ? [] : [target, launcher]}),
+    launch_for: () => 'options',
     pick_exe: (...args) => { actions.push(args); return {settings: {}, targets: [target]}; },
     start_engine: (...args) => {
       actions.push(['install', ...args]);
@@ -34,7 +36,7 @@ test('QAM: global install and update without games, then connect a shortcut and 
     },
     attach_game: (...args) => {
       actions.push(['attach', ...args]);
-      manifest = {exe, engine: current, mode: 'ReShade', layers: current === quality};
+      manifest = {exe: args[1], request: args[2], engine: current, mode: args[2] === 'Auto' ? 'ReShade' : args[2], layers: current === quality, launch: 'options'};
       return {message: 'Connected', launch: 'options'};
     },
   };
@@ -68,6 +70,12 @@ test('QAM: global install and update without games, then connect a shortcut and 
     for (const n of tree.root.findAllByType('div')) assert.equal(n.props.style.overflowWrap, 'anywhere');
   };
   vertical();
+  const checkGPU = () => {
+    const text = JSON.stringify(tree.toJSON());
+    for (const phrase of ['AMD RDNA 4 only (Radeon RX 9000)', 'Steam Machine (RDNA 3)', 'Steam Deck (RDNA 2)'])
+      assert.ok(text.includes(phrase), phrase);
+  };
+  checkGPU();
   const games = 'Steam & non-Steam games';
   assert.equal(field('Auto-select running game').checked, true);
   assert.equal(tree.root.findAllByType('DropdownItem').length, 0);
@@ -78,6 +86,7 @@ test('QAM: global install and update without games, then connect a shortcut and 
   await click('Install latest');
   assert.deepEqual(actions, [['install', 'latest', '', '']]);
   assert.equal(button('Install latest'), undefined);
+  checkGPU();
   await click('Check for engine updates');
   assert.deepEqual(actions[1], ['check']);
   await click('Update engine · 0.1.3');
@@ -86,6 +95,10 @@ test('QAM: global install and update without games, then connect a shortcut and 
   await click('Refresh library');
   assert.deepEqual(field(games).rgOptions.map(o => o.label), ['Choose game', 'Game', 'Non-Steam · Third party']);
   assert.equal(field(games).selectedOption, '');
+  await change(games, '13');
+  assert.equal(field('Game executable').selectedOption, exe);
+  assert.match(field('Game executable').rgOptions[0].label, /^Recommended/);
+  assert.match(field('Game executable').rgOptions[1].label, /^Launcher/);
   await change(games, shortcut);
   assert.equal(button('Connect to game'), undefined);
   await click('Choose game EXE');
@@ -106,15 +119,57 @@ test('QAM: global install and update without games, then connect a shortcut and 
   assert.deepEqual(actions[5], ['install', quality, '', '']);
   assert.equal(manifest.engine, '0.1.3');
   await click(`Apply ${quality} to game`);
-  assert.deepEqual(actions[6], ['attach', shortcut, exe, 'ReShade', false, quality]);
+  assert.deepEqual(actions[6], ['attach', shortcut, exe, 'Auto', false, quality, 'options']);
   assert.equal(field('Model Quality').rgOptions.length, 3);
   vertical();
-  await act(async () => field('Intensity').onChange(.75));
+  assert.deepEqual(field('Integration').rgOptions.map(o => o.data), ['Auto', 'OptiScaler', 'ReShade']);
+  assert.equal(button('Apply changes'), undefined);
+  await change('Game executable', launcher.exe);
+  await change('Integration', 'OptiScaler');
+  running.push({appid:3300000000});
+  await click('Apply changes');
+  assert.match(messages.at(-1), /Close the game/);
+  assert.equal(actions.length, 7);
+  running.pop();
+  await click('Apply changes');
+  assert.deepEqual(actions[7], ['attach', shortcut, launcher.exe, 'OptiScaler', false, quality, 'options']);
+  assert.equal(field('Game executable').selectedOption, launcher.exe);
+  assert.equal(field('Integration').selectedOption, 'OptiScaler');
+  assert.equal(button('Apply changes'), undefined);
+  assert.ok(button('Remove from this game'));
+  assert.equal(button('Save & apply'), undefined);
+  assert.equal(button('Discard edits'), undefined);
+  let release;
+  const patches = [];
+  const settings = rpc.get_status(shortcut).settings;
+  rpc.save_settings = async (id, patch) => {
+    assert.equal(id, shortcut);
+    patches.push(patch);
+    if (patches.length === 1) await new Promise(resolve => { release = resolve; });
+    return {settings: {...Object.assign(settings, patch)}};
+  };
+  await act(async () => { field('Intensity').onChange(.75); });
   assert.equal(field(games).disabled, true);
-  assert.equal(button('Check for engine updates').disabled, false);
+  assert.equal(button('Remove from this game').disabled, true);
+  await act(async () => {
+    field('Intensity').onChange(.65);
+    field('Intensity').onChange(.5);
+    field('Detect Skin').onChange(false);
+    field('Style').onChange({data: '2'});
+  });
+  assert.equal(field('Intensity').value, .5);
+  assert.deepEqual(patches, [{Intensity: '0.75'}]);
   await click('Check GitHub for updates');
   assert.equal(button('Update plugin · 0.5.1').disabled, true);
-  await click('Discard edits');
+  await act(async () => release());
+  assert.deepEqual(patches, [{Intensity: '0.75'}, {Intensity: '0.5', DetectSkin: '0', Style: '2'}]);
+  assert.equal(field('Intensity').value, .5);
+  assert.equal(field('Style').selectedOption, '2');
+  assert.equal(field(games).disabled, false);
   assert.equal(button('Update plugin · 0.5.1').disabled, false);
+  rpc.save_settings = () => { throw Error('disk full'); };
+  await act(async () => field('Intensity').onChange(1.3));
+  assert.equal(field('Intensity').value, .5);
+  assert.match(messages.at(-1), /Save failed: disk full/);
   await act(async () => tree.unmount());
 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { configureLaunch, launchOption, promptUpdate, visibleGames } from '../src/steam.ts';
+import { reconnect, configureLaunch, launchOption, promptUpdate, visibleGames } from '../src/steam.ts';
 
 function client(value) {
   const storage = new Map();
@@ -140,4 +140,40 @@ test('never access launch options for wrappers or another account', async () => 
   }
   assert.deepEqual(reads, []);
   assert.deepEqual(writes, []);
+});
+
+test('reconnect verifies Steam before deploying, rolls back a failed move and retains ownership', async () => {
+  const game = {appid:'42'};
+  const writes = client('');
+  await configureLaunch('42', true);
+  const next = `VK_ADD_LAYER_PATH='/game/Win64/int4' ${launchOption}`;
+  await assert.rejects(reconnect(game, launchOption, next, async () => {
+    assert.equal(writes.at(-1)[1], next);
+    throw Error('disk full');
+  }), /disk full/);
+  assert.deepEqual(writes, [[42, launchOption], [42, next], [42, launchOption]]);
+  const result = await reconnect(game, launchOption, next, async () => 'moved');
+  assert.equal(result.result, 'moved');
+  await configureLaunch('42', false);
+  assert.deepEqual(writes.slice(-2), [[42, next], [42, '']]);
+});
+
+test('reconnect does not commit after Steam failure, change custom options or touch wrapper arguments', async () => {
+  let deployed = 0;
+  const deploy = async () => ++deployed;
+  const writes = client('custom');
+  await assert.rejects(reconnect({appid:'42'}, 'old', launchOption, deploy), /Custom Steam/);
+  assert.deepEqual(writes, []);
+  const {writes: changes} = shortcutClient();
+  const setter = SteamClient.Apps.SetShortcutLaunchOptions;
+  SteamClient.Apps.SetShortcutLaunchOptions = (id, value) => {
+    setter(id, value);
+    if (value) throw Error('Steam rejected');
+  };
+  await assert.rejects(reconnect(direct, 'old', launchOption, deploy), /Steam rejected/);
+  assert.deepEqual(changes, [[3300000000, launchOption], [3300000000, '']]);
+  assert.equal(deployed, 0);
+  assert.match((await reconnect({...direct, shortcut:''}, 'old', launchOption, deploy)).launch, /manually/);
+  assert.equal(deployed, 1);
+  assert.equal(changes.length, 2);
 });
