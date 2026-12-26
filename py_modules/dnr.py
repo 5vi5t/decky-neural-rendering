@@ -5,12 +5,16 @@ import hashlib
 import json
 import re
 import shutil
+import ssl
 import subprocess
+import urllib.error
+from http.client import HTTPException
 import tarfile
 import urllib.request
 
 PROJECT = 'https://gitlab.com/api/v4/projects/88319462/packages/generic/dlssnr-amd'
 CATALOG = 'https://raw.githubusercontent.com/5vi5t/decky-neural-rendering/main/engines.json'
+CATALOG_API = 'https://api.github.com/repos/5vi5t/decky-neural-rendering/contents/engines.json?ref=main'
 QUALITY_ENGINE = '0.1.1-alpha-hotfix'
 INI = 'dlssnr-amd.ini'
 SMALL, SILVER = 'CC_SMALL_FP8', 'CC_SILVER_AARDWOLD'
@@ -91,13 +95,60 @@ def version_key(version):
     return tuple(map(int, version.split('-')[0].split('.')))
 
 
-def newer(current):
-    with urllib.request.urlopen(CATALOG, timeout=20) as response:
-        items = json.loads(response.read(65536))
+def https_open(url: str, timeout: int, *, accept="*/*"):
+    # Loader bundles certifi; embedded Python may not see SteamOS's CA paths.
+    context = ssl.create_default_context()
+    try:
+        import certifi
+    except ImportError:
+        pass  # Standalone Python uses the OS trust store.
+    else:
+        context.load_verify_locations(cafile=certifi.where())
+    request = urllib.request.Request(url, headers={"User-Agent": "Decky-Neural-Rendering", "Accept": accept})
+    return urllib.request.urlopen(request, timeout=timeout, context=context)
+
+
+def error_text(error):
+    if isinstance(error, urllib.error.HTTPError):
+        error.close()
+        return f'HTTP {error.code}: {error.reason}'
+    if isinstance(error, urllib.error.URLError):
+        error = error.reason
+    if isinstance(error, ssl.SSLCertVerificationError):
+        detail = getattr(error, 'verify_message', None) or str(error)
+        return f'TLS certificate error: {detail}. Check the system clock and network.'
+    return str(error).strip()[:500] or type(error).__name__
+
+
+def latest_entry(url):
+    with https_open(url, 10, accept='application/vnd.github.raw+json') as response:
+        raw = response.read(65537)
+    if len(raw) > 65536:
+        raise ValueError('Oversized catalog')
+    items = json.loads(raw)
+    if not isinstance(items, dict) or not items:
+        raise ValueError('Invalid catalog')
     version = max(items, key=version_key)
-    if version_key(version) <= version_key(current):
-        return {'message': f'No newer tested engine than {current}.'}
-    return {'version': version, 'package': items[version]}
+    package = items[version]
+    if not isinstance(package, dict) or not all(isinstance(package.get(k), bool) for k in ('layers', 'proxy_option')):
+        raise ValueError('Invalid engine options')
+    for arch in ('x86_64', 'i686'):
+        package_meta(package, arch)
+    return version, package
+
+
+def newer(current):
+    # Some networks block raw.githubusercontent.com but allow the contents API.
+    errors = []
+    for url in (CATALOG, CATALOG_API):
+        try:
+            version, package = latest_entry(url)
+            if version_key(version) <= version_key(current):
+                return {'message': f'No newer tested engine than {current}.'}
+            return {'version': version, 'package': package}
+        except (OSError, ValueError, HTTPException) as exc:
+            errors.append(error_text(exc))
+    raise OSError('; '.join(dict.fromkeys(errors)))
 
 
 def choose(request, arch, hint):
@@ -175,17 +226,24 @@ def unpack(archive, dest):
                 raise ValueError('Non-regular engine member')
 
 
+def package_meta(package, arch):
+    meta = package.get(arch)
+    if (not isinstance(meta, dict) or type(meta.get('size')) is not int or not 0 < meta['size'] <= 512 * 1024**2
+            or not isinstance(meta.get('sha256'), str) or not re.fullmatch('[a-f0-9]{64}', meta['sha256'])):
+        raise ValueError('Bad engine catalog entry')
+    return meta
+
+
 def fetch(work, version, package, architecture, report):
     version_key(version)
     arch = 'i686' if architecture == 'x86' else 'x86_64'
-    meta = package[arch]
-    if not 0 < meta['size'] <= 512 * 1024**2 or not re.fullmatch('[a-f0-9]{64}', meta['sha256']):
-        raise ValueError('Bad engine catalog entry')
+    meta = package_meta(package, arch)
     url = f'{PROJECT}/{version}/DLSSNR-AMD-Vulkan-Linux-{version}-{arch}.tar.gz'
     archive = work / 'engine.tar.gz'
-    with urllib.request.urlopen(url, timeout=90) as response:
+    report(f'Connecting to GitLab · {version}', 1)
+    with https_open(url, 90) as response:
         verified_copy(response, archive, meta['size'], meta['sha256'],
-                      lambda rate: report('Downloading DLSSNR-AMD', 2 + int(29 * rate)))
+                      lambda rate: report('Downloading DLSSNR-AMD from GitLab', 2 + int(29 * rate)))
     report('Unpacking verified engine', 32)
     root = work / 'engine'
     unpack(archive, root)

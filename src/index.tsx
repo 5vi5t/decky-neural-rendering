@@ -1,6 +1,6 @@
 import { Router, ButtonItem, DropdownItem, PanelSection, PanelSectionRow as Row, SliderField, ToggleField, staticClasses } from "@decky/ui";
 import { callable, definePlugin, FileSelectionType, openFilePicker, toaster } from "@decky/api";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { FaWandMagicSparkles } from "react-icons/fa6";
 import { configureLaunch, promptUpdate, visibleGames, type Game, type Update } from "./steam";
 
@@ -11,14 +11,17 @@ const models = {
 };
 type Settings = Record<string, string>;
 type Target = { exe: string; architecture: string; automatic: string; hint: string };
-type Engine = { current: string; home: string; version: string; engines: string[] };
+type Job = { id: string; running: true; stage: string; percent: number }
+  | { id: string; running: false; current?: string; message: string };
+type Engine = { job?: Job | null; current: string; home: string; version: string; engines: string[] };
 type Status = { targets?: Target[]; settings: Settings; missing?: number;
   manifest?: { exe: string; mode: string; architecture: string; engine: string; layers: boolean; launch: string } };
 type Release = { message?: string; version?: string; layers?: boolean; url?: string };
 type Installed = { message: string; launch: string };
 const listGames = callable<[], {games: Game[]}>("list_games");
 const engineStatus = callable<[], Engine>("engine_status");
-const installEngine = callable<[string, string, string], {current: string; message: string}>("install_engine");
+const startEngine = callable<[string, string, string], Job>("start_engine");
+const engineJob = callable<[], Job | null>("engine_job");
 const attachGame = callable<[string, string, string, boolean, string], Installed>("attach_game");
 const remove = callable<[string], { message: string; preserved: string[] }>("remove");
 const pickExe = callable<[string, string], Status>("pick_exe");
@@ -50,6 +53,23 @@ async function within<T>(request: Promise<T>, seconds: number): Promise<T> {
   finally { clearTimeout(timer!); }
 }
 
+// Steam can close the QAM before delivering a dropdown/picker callback.
+// Keep the draft in this plugin session, not in the disappearing component.
+const defaults = { advanced: false, engine: "latest", local: "" };
+let draft = { ...defaults, versions: [] as string[], completed: "" };
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+function changeDraft(changes: Partial<typeof draft>) {
+  draft = { ...draft, ...changes };
+  listeners.forEach(listener => listener());
+}
+function reason(e: unknown) {
+  return (e instanceof Error ? e.message || e.name : typeof e === "string" ? e : "").trim() || "No response from Decky.";
+}
+
 function Content() {
   const [runtime, setRuntime] = useState<Engine>({current: "", home: "", version: "", engines: []});
   const [games, setGames] = useState<Game[]>([]);
@@ -59,14 +79,14 @@ function Content() {
   const [appid, setAppid] = useState("");
   const [exe, setExe] = useState("");
   const [mode, setMode] = useState("Auto");
-  const [engine, setEngine] = useState("latest");
-  const [advanced, setAdvanced] = useState(false);
-  const [local, setLocal] = useState("");
+  const { engine, advanced, local, versions } = useSyncExternalStore(subscribe, () => draft);
+  const [job, setJob] = useState<Job>();
   const [replace, setReplace] = useState(false);
   const [status, setStatus] = useState<Status>();
   const [settings, setSettings] = useState<Settings>({});
   const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState("");
+  const [activity, setBusy] = useState("");
+  const busy = job?.running ? `${job.percent}% · ${job.stage}` : activity;
   const [release, setRelease] = useState<Release>({});
   const [checking, setChecking] = useState(false);
   const [updateMessage, setUpdateMessage] = useState("");
@@ -101,7 +121,7 @@ function Content() {
     };
     if (track) timer = setTimeout(poll, 350);
     try { await action(); } catch (e) {
-      const error = e instanceof Error ? e.message : String(e);
+      const error = `${label} ${reason(e)}`;
       if (global) setEngineNote(error); else notify(error);
     }
     finally { active = false; clearTimeout(timer!); setBusy(""); }
@@ -149,21 +169,54 @@ function Content() {
       if (appid) await select(result.some(g => g.appid === appid) ? appid : "");
     } catch (e) { setLibraryNote(`Library unavailable: ${String(e)}`); }
   }
+  function receive(next: Job | null) {
+    if (!next?.id) throw new Error("Installation status unavailable. Reopen the plugin.");
+    if (next.running) { setJob(next); return; }
+    setJob(undefined);
+    if (next.current && draft.completed !== next.id) {
+      changeDraft({ ...defaults, completed: next.id });
+      setRuntime(old => ({ ...old, current: next.current! }));
+      setUpgrade({});
+    }
+    setEngineNote(next.message || "Installation ended without a result. Check local files.");
+  }
   useEffect(() => {
     void refresh(); // Library errors and slow Steam scans must not gate the engine.
-    void run("Checking local files…", async () => setRuntime(await within(engineStatus(), 15)), false, true);
+    let mounted = true;
+    void run("Checking local files…", async () => {
+      const status = await within(engineStatus(), 15);
+      if (!mounted) return;
+      setRuntime(status);
+      changeDraft({ versions: status.engines });
+      if (status.job) receive(status.job);
+    }, false, true);
+    return () => { mounted = false; };
   }, []);
+  useEffect(() => {
+    if (!job?.running) return;
+    let mounted = true;
+    const timer = setTimeout(async () => {
+      try {
+        const next = await within(engineJob(), 15);
+        if (mounted) receive(next);
+      } catch (e) {
+        if (mounted) {
+          setJob(undefined);
+          setEngineNote(`Status lost: ${reason(e)} Installation may still be running. Reopen the plugin.`);
+        }
+      }
+    }, 600);
+    return () => { mounted = false; clearTimeout(timer); };
+  }, [job]);
   function installGlobal(expected = "") {
     void run("Preparing DLSSNR-AMD…", async () => {
-      const result = await installEngine(expected ? "latest" : engine, local, expected);
-      setRuntime(old => ({...old, current: result.current}));
-      setEngineNote(result.message); setUpgrade({}); setEngine("latest"); setLocal(""); setAdvanced(false);
-    }, true, true);
+      receive(await within(startEngine(expected ? "latest" : engine, local, expected), 15));
+    }, false, true);
   }
   async function findEngine() {
     setUpgrade({});
     const next = await within(checkEngine(), 35);
-    setUpgrade(next); setEngineNote(next.message ?? "");
+    setUpgrade(next); setEngineNote(next.message || "Engine check returned no result.");
   }
   function running() {
     const id = Number(appid.split("-").pop());
@@ -213,6 +266,8 @@ function Content() {
   const saveButton = <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => void run("Applying profile…", () => save(false))}>Save & apply</ButtonItem></Row>;
   const gameMessage = (!globalAction && busy) || message;
   const engineMessage = (globalAction && busy) || engineNote;
+  const installButton = <Row><ButtonItem {...stacked} disabled={!!busy}
+    onClick={() => installGlobal()}>{engine === "latest" ? "Install latest" : `Install ${engine}`}</ButtonItem></Row>;
   const connect = <>
     <Note>Offline only. Never use with anti-cheat.</Note>
     {gameMessage && <Note>{gameMessage}</Note>}
@@ -223,27 +278,28 @@ function Content() {
   return <>
     <PanelSection title="DLSSNR-AMD">
       <Note>{runtime.current ? `${runtime.current} · models installed` : "RDNA 4 · RX 9000 only"}</Note>
-      {engineMessage && <Note>{engineMessage}</Note>}
-      {(!runtime.current || advanced) && <Row><ButtonItem {...stacked} disabled={!!busy}
-        onClick={() => installGlobal()}>{engine === "latest" ? "Install latest" : `Install ${engine}`}</ButtonItem></Row>}
+      {!advanced && engineMessage && <Note>{engineMessage}</Note>}
+      {!runtime.current && !advanced && installButton}
       <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => void run("Checking engine…", findEngine, false, true)}>
         Check for engine updates
       </ButtonItem></Row>
       {runtime.current && upgrade.version && <Row><ButtonItem {...stacked} disabled={!!busy}
         onClick={() => installGlobal(upgrade.version)}>Update engine · {upgrade.version}</ButtonItem></Row>}
       <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => {
-        setAdvanced(!advanced); setEngine("latest"); setLocal("");
+        changeDraft({ ...defaults, advanced: !advanced });
       }}>{advanced ? "Hide advanced" : "Advanced · choose version"}</ButtonItem></Row>
       {advanced && <>
         <Row><DropdownItem {...stacked} label="DLSSNR-AMD version" disabled={!!busy} selectedOption={engine}
-          rgOptions={[{label: "Latest tested", data: "latest"}, ...runtime.engines.map(data => ({label: data, data}))]}
-          onChange={({data}) => setEngine(data)} /></Row>
+          rgOptions={[{label: "Latest tested", data: "latest"}, ...versions.map(data => ({label: data, data}))]}
+          onChange={({data}) => changeDraft({ advanced: true, engine: data })} /></Row>
+        {engineMessage && <Note>{engineMessage}</Note>}
+        {installButton}
         {local && <Note>{local}</Note>}
         <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => void run("Choosing model…", async () => {
-          if (local) setLocal("");
+          if (local) changeDraft({ local: "" });
           else {
             const file = await openFilePicker(FileSelectionType.FILE, runtime.home, true, true, undefined, ["dll", "zip"]);
-            setLocal(file.realpath || file.path);
+            changeDraft({ advanced: true, local: file.realpath || file.path });
           }
         }, false, true)}>{local ? "Use model download" : "Use local DLL or ZIP"}</ButtonItem></Row>
       </>}
@@ -317,4 +373,4 @@ function Content() {
   </>;
 }
 
-export default definePlugin(() => ({ name: title, titleView: <div className={staticClasses.Title}>{title}</div>, content: <Content />, icon: <FaWandMagicSparkles /> }));
+export default definePlugin(() => ({ name: title, alwaysRender: true, titleView: <div className={staticClasses.Title}>{title}</div>, content: <Content />, icon: <FaWandMagicSparkles /> }));

@@ -2,6 +2,7 @@ from email.message import Message
 import asyncio
 import hashlib
 import os
+import ssl
 import subprocess
 import io
 import json
@@ -9,7 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import urllib.error
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -404,6 +405,67 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 main.dnr.unpack(path, self.home / str(i))
 
+    async def test_engine_https_and_recovery(self):
+        # Even when embedded Python has no CA paths, both hosts must use
+        # Loader's CA file and verify the peer, including fallback requests.
+        certifi = SimpleNamespace(where=lambda: '/loader/cacert.pem')
+        loaded, urls = [], []
+        fixed = '0.1.2-alpha-hotfix'
+        def fetch(request, timeout, context):
+            self.assertTrue(context.check_hostname)
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertEqual(loaded[-1], (context, certifi.where()))
+            self.assertTrue(request.get_header('User-agent'))
+            urls.append(request.full_url)
+            if request.full_url == main.dnr.CATALOG:
+                raise OSError('raw unavailable')
+            if request.full_url == main.dnr.CATALOG_API:
+                self.assertEqual(request.get_header('Accept'), 'application/vnd.github.raw+json')
+                return io.BytesIO((ROOT / 'engines.json').read_bytes())
+            raise urllib.error.URLError(ssl.SSLCertVerificationError('test issuer'))
+        def context():
+            return ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        def load(ctx, cafile):
+            loaded.append((ctx, cafile))
+        with (patch.dict(sys.modules, certifi=certifi), patch('ssl.create_default_context', context),
+              patch.object(ssl.SSLContext, 'load_verify_locations', load),
+              patch('urllib.request.urlopen', side_effect=fetch)):
+            result = await self.plugin.check_engine()
+            self.assertEqual(result['version'], fixed)
+            self.assertNotIn('failed', result['message'])
+            self.assertEqual(urls, [main.dnr.CATALOG, main.dnr.CATALOG_API])
+            for version in ('latest', fixed):
+                urls.clear()
+                first = await self.plugin.start_engine(version)
+                self.assertTrue(first['running'])
+                self.assertEqual(await self.plugin.start_engine(version), first)
+                assert self.plugin._engine_task is not None
+                await asyncio.wait_for(self.plugin._engine_task, 5)
+                failure = await self.plugin.engine_job()
+                self.assertFalse(failure['running'])
+                self.assertEqual(first['id'], failure['id'])
+                self.assertRegex(failure['message'], 'Install failed.*GitLab.*TLS.*test issuer')
+                self.assertEqual((await self.plugin.engine_status())['job'], failure)
+                self.assertEqual(len(urls), 3 if version == 'latest' else 1)
+                self.assertTrue(urls[-1].startswith(main.dnr.PROJECT + '/' + fixed + '/'))
+        self.fake_archives()
+        retry = await self.plugin.start_engine(fixed)
+        self.assertNotEqual(retry['id'], failure['id'])
+        assert self.plugin._engine_task is not None
+        await asyncio.wait_for(self.plugin._engine_task, 5)
+        status = await self.plugin.engine_status()
+        self.assertFalse(status['job']['running'])
+        self.assertEqual(status['job']['current'], fixed)
+        self.assertEqual(status['current'], fixed)
+
+    async def test_invalid_remote_catalog_cannot_replace_bundled(self):
+        responses = [io.BytesIO(b'{"9.9.9": {}}'), io.BytesIO(b'<html>')]
+        with patch('urllib.request.urlopen', side_effect=responses):
+            result = await self.plugin.check_engine()
+        self.assertIn('Invalid engine options', result['message'])
+        self.assertIn('bundled catalog', result['message'])
+        self.assertEqual(result['version'], '0.1.2-alpha-hotfix')
+
     def test_release(self):
         main.verify_update(ZIP, VERSION)
         with zipfile.ZipFile(ZIP) as archive:
@@ -444,7 +506,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
             {'name': ZIP.name, 'digest': f'sha256:{digest}', 'size': ZIP.stat().st_size}]}
         def fetch(request, timeout, context):
             self.assertTrue(context.check_hostname)
-            self.assertEqual(context.verify_mode, main.ssl.CERT_REQUIRED)
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
             url = request.full_url
             if url == f'https://api.github.com/repos/{main.REPOSITORY}/releases/latest':
                 return io.BytesIO(json.dumps(release).encode())

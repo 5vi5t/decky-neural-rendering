@@ -22,10 +22,10 @@ test('QAM: global install and update without games, then connect a shortcut and 
     get_status: id => ({settings: {Model: 'CC_SMALL_FP8_OPTIMIZED', Style: '0'}, manifest,
       targets: id === shortcut ? [] : [target]}),
     pick_exe: (...args) => { actions.push(args); return {settings: {}, targets: [target]}; },
-    install_engine: (...args) => {
+    start_engine: (...args) => {
       actions.push(['install', ...args]);
       current = args[0] === 'latest' ? args[2] || fixed : args[0];
-      return {current, message: 'Ready'};
+      return {id: String(actions.length), running: false, current, message: 'Ready'};
     },
     check_update: () => ({version: '0.5.1'}),
     check_engine: (...args) => {

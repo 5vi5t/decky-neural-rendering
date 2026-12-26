@@ -7,11 +7,9 @@ import json
 import os
 import re
 import shutil
-import ssl
 import struct
 import tempfile
 import urllib.error
-import urllib.request
 import uuid
 import zipfile
 from pathlib import Path
@@ -65,7 +63,8 @@ def stage_model(work: Path, supplied: str, download: bool, report) -> Path:
     dll = work / MODEL_NAME
     if download:
         source = work / "model.zip"
-        with github_open(MODEL_URL, 60) as response:
+        report('Connecting to GitHub for model 310.9.16', 33)
+        with dnr.https_open(MODEL_URL, 60) as response:
             verified_copy(response, source, ZIP_SIZE, ZIP_HASH,
                           lambda f: report("Downloading model 310.9.16", 34 + int(f * 15)))
     else:
@@ -106,22 +105,9 @@ def game_path(directory: Path, relative: str) -> Path:
     return path
 
 
-def github_open(url: str, timeout: int):
-    # Loader bundles certifi; embedded Python may not see SteamOS's CA paths.
-    context = ssl.create_default_context()
-    try:
-        import certifi
-    except ImportError:
-        pass  # Standalone Python uses the OS trust store.
-    else:
-        context.load_verify_locations(cafile=certifi.where())
-    request = urllib.request.Request(url, headers={"User-Agent": "Decky-Neural-Rendering"})
-    return urllib.request.urlopen(request, timeout=timeout, context=context)
-
-
 def release_metadata() -> dict[str, Any]:
     try:
-        with github_open(f"https://api.github.com/repos/{REPOSITORY}/releases/latest", 12) as response:
+        with dnr.https_open(f"https://api.github.com/repos/{REPOSITORY}/releases/latest", 12) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
         if error.code not in (403, 429) and error.code < 500:
@@ -131,7 +117,7 @@ def release_metadata() -> dict[str, Any]:
         pass
     # Shared IPs can exhaust the anonymous API quota. Use the same stable
     # release's packaged metadata via github.com, never an unverified ZIP.
-    with github_open(f"https://github.com/{REPOSITORY}/releases/latest/download/update.json", 12) as response:
+    with dnr.https_open(f"https://github.com/{REPOSITORY}/releases/latest/download/update.json", 12) as response:
         return json.load(response)
 
 
@@ -218,6 +204,8 @@ class Plugin:
     def __init__(self):
         self._lock = asyncio.Lock()
         self._progress = {}
+        self._engine_task = None
+        self._engine_job = None
         self._picked = {}
 
     def _root(self) -> Path:
@@ -393,7 +381,7 @@ class Plugin:
         destination = self._data() / f"update-{info['hash']}.zip"
         with tempfile.TemporaryDirectory(dir=self._data()) as scratch:
             path = Path(scratch) / "update.zip"
-            with github_open(info["url"], 60) as response:
+            with dnr.https_open(info["url"], 60) as response:
                 verified_copy(response, path, info["size"], info["hash"])
             verify_update(path, version)
             path.replace(destination)
@@ -588,9 +576,9 @@ class Plugin:
             remote = dnr.newer(bundled)
             if remote.get('version'):
                 return remote['version'], remote['package'], warning
-        except OSError:
+        except OSError as exc:
             # GitHub can be unreachable while GitLab and local models work.
-            warning = 'Online check failed. Using the bundled catalog.'
+            warning = f'Online check failed: {dnr.error_text(exc)}. Using the bundled catalog.'
         return bundled, catalog[bundled], warning
 
     def _cache(self):
@@ -623,7 +611,10 @@ class Plugin:
                 'engines': sorted(self._catalog(), key=dnr.version_key, reverse=True)}
 
     async def engine_status(self):
-        return await asyncio.to_thread(self._engine_status)
+        job = await self.engine_job()
+        status = await asyncio.to_thread(self._engine_status)
+        status['job'] = job
+        return status
 
     async def check_engine(self):
         version, _, warning = await asyncio.to_thread(self._latest)
@@ -671,6 +662,7 @@ class Plugin:
         old = self._cache()
         warning = ''
         if version == 'latest':
+            self._report('Checking GitHub engine catalog', 1)
             version, package, warning = self._latest()
             if expected and expected != version:
                 raise ValueError('Engine changed. Check again.')
@@ -714,6 +706,28 @@ class Plugin:
     async def install_engine(self, version='latest', model_path='', expected=''):
         async with self._lock:
             return await asyncio.to_thread(self._install_engine, version, model_path, expected)
+
+    # A QAM panel can disappear while a download is running. Keep the task
+    # and its last result in the plugin, independent of the requesting view.
+    async def start_engine(self, version='latest', model_path='', expected=''):
+        if self._engine_task is None or self._engine_task.done():
+            self._report('Preparing DLSSNR-AMD', 0)
+            self._engine_job = {'running': True, 'id': uuid.uuid4().hex}
+            self._engine_task = asyncio.create_task(self._run_engine(version, model_path, expected))
+        return await self.engine_job()
+
+    async def _run_engine(self, version, model_path, expected):
+        try:
+            result = await self.install_engine(version, model_path, expected)
+            self._engine_job = {**self._engine_job, 'running': False, **result}
+        except Exception as exc:
+            stage = self._progress['stage']
+            self._engine_job = {**self._engine_job, 'running': False, 'message': f'Install failed · {stage}: {dnr.error_text(exc)}'}
+
+    async def engine_job(self):
+        if self._engine_job and self._engine_job['running']:
+            return {**self._engine_job, **self._progress}
+        return self._engine_job
 
     def _attach(self, appid, exe, request, replace, version):
         self._report('Checking game', 1)

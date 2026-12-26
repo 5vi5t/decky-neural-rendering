@@ -56,15 +56,20 @@ async def test(home):
     mode = sys.argv[2]
     assert not (await p.list_games())['games']
     start = main.dnr.QUALITY_ENGINE if os.getenv('TEST_UPDATE') else 'latest'
-    task = asyncio.create_task(p.install_engine(start))
+    check = await p.check_engine()
+    print(check, flush=True)
+    assert 'failed' not in check['message'] and check['version']
+    info = await p.start_engine(os.getenv('TEST_VERSION', start))
     stages = set()
-    while not task.done():
-        info = await p.progress()
+    while info['running']:
         if info and info['stage'] not in stages:
             print(info, flush=True)
             stages.add(info['stage'])
-        await asyncio.wait([task], timeout=.2)
-    print(await task)
+        await asyncio.sleep(.2)
+        info = await p.engine_job()
+    print(info, flush=True)
+    assert info.get('current') == (os.getenv('TEST_VERSION') or (check['version'] if start == 'latest' else start))
+    assert (await p.engine_status())['job'] == info
     assert any(s.startswith('Downloading model 310.9.16') for s in stages) and (await p.progress())['percent'] == 100
     version = (await p.engine_status())['current']
     assert version and not (await p.list_games())['games']

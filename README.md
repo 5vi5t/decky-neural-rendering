@@ -6,14 +6,16 @@ Install and tune [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) once,
 
 ## Start here
 
-1. Use Decky Settings → Developer → Install from URL (or file) with **decky-neural-rendering-v…zip** from [Releases](https://github.com/5vi5t/decky-neural-rendering/releases/latest), not the source code ZIP. If already on 0.4.1, use **Check GitHub for updates** instead.
+1. Use Decky Settings → Developer → Install from URL (or file) with **decky-neural-rendering-v…zip** from [Releases](https://github.com/5vi5t/decky-neural-rendering/releases/latest), not the source code ZIP. If already on 0.4.1 or 0.5.0, use **Check GitHub for updates** instead.
 2. Open Decky → Decky Neural Rendering → **Install latest**. No Steam library, game, EXE or confirmation switch is needed. This checks the tested engine catalog on GitHub (bundled fallback), downloads both Linux packages from GitLab and gets model 310.9.16 from the RankFTW mirror. Only install if entitled. Keep Decky running: verifying SHA-256, extracting both base models and preparing optimized networks for all supported hosts can take minutes.
 3. To enable it in a game, close the game and remove other NR integrations first. Select **Steam & non-Steam games**, choose the actual Windows EXE (often `Binaries/Win64/…-Shipping.exe`) and press **Connect to game**. Leave **Mode** on Auto unless you know which host you need. If the game is running, close it and retry; the plugin never forces it to quit.
 4. Check the launch message, then start the game. The plugin configures empty Steam launch options and updates only its own unchanged line. Custom options are left alone: merge the displayed environment variables before `%command%` yourself. **Configure Steam launch** retries.
 
 The global installation lives in Decky's persistent plugin data directory, **not** in a system-wide DLL search path. It holds ready-to-copy x86 and x64 ReShade and x64 OptiScaler templates sharing identical weights. Connecting a game uses only local files: no network or upstream installer. Each game gets independent copies beside the EXE, a profile and backups. Existing 0.4.1 game integrations keep working; use **Install latest** once to create the new shared installation.
 
-**Advanced · choose version** exposes the exact **DLSSNR-AMD version** and **Use local DLL or ZIP** for a matching model file. Leave **Back up & replace conflicts** off unless prepared to replace existing game files.
+**Advanced · choose version** → **DLSSNR-AMD version** → **Install 0.1.2-alpha-hotfix** (or your selected version). Choosing a version does not start a download. The install button is directly below the selector; **Use local DLL or ZIP** is optional. Reopening the quick-access panel keeps the selection until you hide Advanced or successfully install. Leave **Back up & replace conflicts** off unless prepared to replace existing game files.
+
+You can close the panel while installing. Reopen it to see progress or the last result, including the failed step and reason. Keep Decky running: the job and status live in the plugin process. A failed install does not switch the active engine. If the online check cannot reach GitHub via either the raw file or the contents API, the message includes the cause and identifies the bundled catalog. GitLab is still needed for the engine packages.
 
 ### Non-Steam games
 
