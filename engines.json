@@ -1,0 +1,26 @@
+{
+  "0.1.1-alpha-hotfix": {
+    "layers": true,
+    "proxy_option": false,
+    "x86_64": {
+      "size": 286236912,
+      "sha256": "d68af89d679b77299e7554256717c7a66b256a7e439983c9b2631f5022764b13"
+    },
+    "i686": {
+      "size": 95800234,
+      "sha256": "14037c60e371de80e3b485d2ff060415b8a6b680ea95f8dd52d3c4b94d44c498"
+    }
+  },
+  "0.1.2-alpha-hotfix": {
+    "layers": false,
+    "proxy_option": true,
+    "x86_64": {
+      "size": 211144865,
+      "sha256": "675524436f958b61c4c8ff1f3e7211a6a8270e1377acc047b617aac8138eef93"
+    },
+    "i686": {
+      "size": 20549154,
+      "sha256": "02e9157dd02bbb396427f95722be0d4397a5a20d254f764ac2c4745ca530ebb9"
+    }
+  }
+}
