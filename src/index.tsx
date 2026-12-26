@@ -1,8 +1,8 @@
-import { ButtonItem, DropdownItem, Field, PanelSection, PanelSectionRow as Row, SliderField, ToggleField, staticClasses } from "@decky/ui";
+import { ButtonItem, DropdownItem, PanelSection, PanelSectionRow as Row, SliderField, ToggleField, staticClasses } from "@decky/ui";
 import { callable, definePlugin, FileSelectionType, openFilePicker, toaster } from "@decky/api";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { FaWandMagicSparkles } from "react-icons/fa6";
-import { configureLaunch, promptUpdate, type Update } from "./steam";
+import { configureLaunch, promptUpdate, visibleGames, type Game, type Update } from "./steam";
 
 const title = "Decky Neural Rendering";
 const qualityEngine = "0.1.1-alpha-hotfix";
@@ -12,7 +12,6 @@ const models = {
 };
 type Settings = Record<string, string>;
 type Target = { exe: string; architecture: string; automatic: string; hint: string };
-type Game = { appid: string; name: string; install_dir: string };
 type Library = { games: Game[]; home: string; version: string; engines: string[] };
 type Status = { targets?: Target[]; settings: Settings; missing?: number;
   manifest?: { mode: string; architecture: string; engine: string; layers: boolean; launch: string } };
@@ -21,6 +20,7 @@ type Installed = { message: string; launch: string };
 const listGames = callable<[], Library>("list_games");
 const install = callable<[string, string, string, boolean, boolean, string, boolean, string], Installed>("install");
 const remove = callable<[string], { message: string; preserved: string[] }>("remove");
+const pickExe = callable<[string, string], Status>("pick_exe");
 const getStatus = callable<[string], Status>("get_status");
 const saveSettings = callable<[string, Settings], { settings: Settings }>("save_settings");
 const resetProfile = callable<[string], { settings: Settings }>("reset_profile");
@@ -30,12 +30,22 @@ const checkEngine = callable<[string], Release>("check_engine");
 const updateEngine = callable<[string, string], Installed>("update_engine");
 const progress = callable<[], { stage?: string; percent: number }>("progress");
 
+// Decky defaults to an inline item with a minimum-width control. Keep help
+// outside Field's child column, including very long paths and launch options.
+const stacked = { layout: "below", childrenContainerWidth: "max" } as const;
+function Note({ children }: { children: ReactNode }) {
+  return <Row><div style={{ width: "100%", minWidth: 0, overflowWrap: "anywhere", fontSize: "14px", padding: "6px 0" }}>
+    {children}
+  </div></Row>;
+}
+
 function Content() {
   const [library, setLibrary] = useState<Library>({ games: [], home: "", version: "", engines: [] });
   const [appid, setAppid] = useState("");
   const [exe, setExe] = useState("");
   const [mode, setMode] = useState("Auto");
-  const [engine, setEngine] = useState(qualityEngine);
+  const [engine, setEngine] = useState("latest");
+  const [advanced, setAdvanced] = useState(false);
   const [local, setLocal] = useState("");
   const [replace, setReplace] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -52,7 +62,10 @@ function Content() {
   const dirty = Object.keys(settings).some(k => settings[k] !== status?.settings[k]);
   const blocked = !!busy || dirty;
   const selected = mode === "Auto" ? target?.automatic : mode;
-  const canInstall = !busy && target && confirmed && !(selected === "OptiScaler" && target.architecture === "x86");
+  const versions = Array.from(new Set([...library.engines, installed?.engine, upgrade.version].filter((v): v is string => !!v)));
+  const switching = installed && engine !== installed.engine;
+  const incompatible = selected === "OptiScaler" && target?.architecture === "x86";
+  const canInstall = !blocked && confirmed && (engine === "latest" || versions.includes(engine)) && (installed ? switching : target && !incompatible);
 
   function notify(text: string) {
     setMessage(text);
@@ -60,7 +73,7 @@ function Content() {
   }
   async function run(label: string, action: () => Promise<void>, track = false) {
     if (busy) return;
-    setBusy(label);
+    setBusy(label); setMessage("");
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
@@ -76,30 +89,40 @@ function Content() {
   }
   async function select(id: string) {
     setAppid(id); setStatus(undefined); setExe(""); setConfirmed(false); setReplace(false);
-    setMode("Auto"); setUpgrade({}); setSettings({}); setLocal("");
+    setMode("Auto"); setAdvanced(false); setUpgrade({}); setSettings({}); setLocal("");
     if (!id) return;
     const next = await getStatus(id);
     setStatus(next); setSettings(next.settings); setExe(next.targets?.[0]?.exe ?? "");
+    setEngine(next.manifest?.engine ?? "latest");
   }
   async function refresh() {
     const result = await listGames();
+    result.games = visibleGames(result.games);
     setLibrary(result);
-    setMessage(result.games.length ? "" : "No installed Steam games found.");
+    setMessage(result.games.length ? "" : "No games found. Install a game or add a non-Steam game to Steam, then refresh.");
     await select(result.games.some(g => g.appid === appid) ? appid : result.games[0]?.appid ?? "");
   }
   useEffect(() => { void run("Reading Steam library…", refresh); }, []);
   async function finish(result: Installed) {
-    const launch = await configureLaunch(appid, true, result.launch);
+    const launch = await configureLaunch(appid, true, result.launch, game);
     notify(`${result.message} ${launch}`);
     await select(appid);
   }
-  async function apply(download: boolean) {
-    await finish(await install(appid, exe, download ? "" : local, replace, confirmed, mode, download, engine));
+  async function apply() {
+    if (!canInstall) return;
+    await finish(installed ? await updateEngine(appid, engine)
+      : await install(appid, exe, local, replace, confirmed, mode, !local, engine));
+  }
+  async function chooseExe() {
+    const file = await openFilePicker(FileSelectionType.FILE, game?.install_dir || library.home, true, true, undefined, ["exe"]);
+    const next = await pickExe(appid, file.realpath || file.path);
+    setStatus(next); setSettings(next.settings); setExe(next.targets?.[0]?.exe ?? "");
+    setMessage(""); setConfirmed(false); setReplace(false);
   }
   async function uninstall() {
     const result = await remove(appid);
     const kept = result.preserved.length ? ` Kept ${result.preserved.length} edited file(s).` : "";
-    notify(`${result.message}${kept} ${await configureLaunch(appid, false)}`);
+    notify(`${result.message}${kept} ${await configureLaunch(appid, false, undefined, game)}`);
     await select(appid);
   }
   async function save(reset: boolean) {
@@ -113,58 +136,110 @@ function Content() {
     return next;
   });
   const slider = (key: string, label: string, max = 2, min = 0) =>
-    <Row><SliderField label={label} disabled={!!busy} value={Number(settings[key])} min={min} max={max} step={0.05}
+    <Row><SliderField {...stacked} label={label} disabled={!!busy} value={Number(settings[key])} min={min} max={max} step={0.05}
       showValue editableValue onChange={value => change(key, String(value))} /></Row>;
-  const toggle = (key: string, label: string) => <Row><ToggleField label={label} disabled={!!busy}
+  const toggle = (key: string, label: string) => <Row><ToggleField {...stacked} label={label} disabled={!!busy}
     checked={settings[key] === "1"} onChange={on => change(key, on ? "1" : "0")} /></Row>;
   const choice = (key: string, label: string, options: Settings) =>
-    <Row><DropdownItem label={label} disabled={!!busy} rgOptions={Object.entries(options).map(([data, label]) => ({label, data}))}
+    <Row><DropdownItem {...stacked} label={label} disabled={!!busy} rgOptions={Object.entries(options).map(([data, label]) => ({label, data}))}
       selectedOption={settings[key]} onChange={({data}) => change(key, data)} /></Row>;
-  const saveButton = <Row><ButtonItem disabled={!!busy} onClick={() => void run("Applying profile…", () => save(false))}>Save & apply</ButtonItem></Row>;
+  const saveButton = <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => void run("Applying profile…", () => save(false))}>Save & apply</ButtonItem></Row>;
+  const actionLabel = installed ? (engine === upgrade.version ? "Update to" : "Switch to") : "Install";
+  const versionPicker = <>
+    <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => {
+      setAdvanced(!advanced); setConfirmed(false);
+      if (advanced) {
+        setEngine(upgrade.version ?? installed?.engine ?? "latest");
+        setLocal(""); setReplace(false);
+      }
+    }}>{advanced ? "Use automatic version" : "Advanced · choose version"}</ButtonItem></Row>
+    {advanced && <Row><DropdownItem {...stacked} label="DLSSNR-AMD version" disabled={blocked} selectedOption={engine}
+      rgOptions={[...(!installed ? [{label: "Latest tested", data: "latest"}] : []),
+        ...versions.map(data => ({ label: data, data }))]}
+      onChange={({data}) => { setEngine(data); setConfirmed(false); }} /></Row>}
+    {engine === "latest" ? <Note>Checks for the latest tested version. Bundled: {library.engines[0]}.</Note>
+      : (advanced || switching) && <Note>{engine === qualityEngine || (upgrade.version === engine && upgrade.layers)
+        ? "Adjustable quality · Optimized models with INT4." : "Fixed quality · Optimized models without adjustable levels."}</Note>}
+  </>;
+  const installAction = <>
+    <Row><ToggleField {...stacked} label="Game closed, offline, no anti-cheat" disabled={blocked} checked={confirmed} onChange={setConfirmed} /></Row>
+    {incompatible ? <Note>OptiScaler needs x64. Choose Auto or ReShade.</Note>
+      : !confirmed && <Note>Confirm the safety switch above to enable installation.</Note>}
+    {(busy || message) && <Note>{busy || message}</Note>}
+    <Row><ButtonItem {...stacked} disabled={!canInstall} onClick={() => void run("Preparing DLSSNR-AMD…", apply, true)}>
+      {engine === "latest" ? "Install latest" : `${actionLabel} ${engine}`}
+    </ButtonItem></Row>
+  </>;
   return <>
-    <PanelSection title="Neural rendering">
-      {(busy || message) && <Row><Field>{busy || message}</Field></Row>}
-      {dirty && <Row><Field>Unsaved changes · apply or discard before switching games.</Field></Row>}
-      {!!library.games.length && <Row><DropdownItem label="Installed Steam game" disabled={blocked}
-        rgOptions={library.games.map(g => ({ label: g.name, data: g.appid }))} selectedOption={appid}
+    <PanelSection title="1 · Game">
+      {(busy || message) && <Note>{busy || message}</Note>}
+      {dirty && <Note>Unsaved changes · apply or discard before switching games.</Note>}
+      {!!library.games.length && <Row><DropdownItem {...stacked} label="Steam & non-Steam games" disabled={blocked}
+        rgOptions={library.games.map(g => ({ label: g.account ? `Non-Steam · ${g.name}` : g.name, data: g.appid }))} selectedOption={appid}
         onChange={({data}) => void run("Scanning game…", async () => { setMessage(""); await select(data); })} /></Row>}
-      <Row><ButtonItem disabled={blocked} onClick={() => void run("Refreshing…", refresh)}>Refresh library</ButtonItem></Row>
+      <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Refreshing…", refresh)}>Refresh library</ButtonItem></Row>
     </PanelSection>
-    {game && status && !installed && <PanelSection title="Setup · Proton">
-      <Row><Field>RDNA 4 (RX 9000) only. Not the Steam Deck iGPU. Offline games only: anti-cheat can ban you.</Field></Row>
-      {!targets.length ? <Row><Field>No compatible Windows executable.</Field></Row> : <>
-        <Row><DropdownItem label="Game executable" disabled={!!busy} selectedOption={exe}
-          rgOptions={targets.map(t => ({ label: `${t.exe.slice(game.install_dir.length + 1)} · ${t.architecture}`, data: t.exe }))}
-          onChange={({data}) => { setExe(data); setConfirmed(false); setReplace(false); }} /></Row>
-        <Row><DropdownItem label="Mode" disabled={!!busy} selectedOption={mode}
-          rgOptions={["Auto", "OptiScaler", "ReShade"].map(data => ({ label: data, data }))}
-          onChange={({data}) => { setMode(data); setConfirmed(false); }} /></Row>
-        <Row><Field>{mode === "Auto" && `Auto → ${selected} · ${target?.hint || "no upscaler found"}. `}
-          {selected === "OptiScaler" ? "Requires x64. Turn on DLSS, FSR or XeSS in game." : "DXGI · DirectX 10–12. Motion estimated by VORT."}</Field></Row>
-        <Row><DropdownItem label="DLSSNR-AMD" disabled={!!busy} selectedOption={engine}
-          rgOptions={library.engines.map(data => ({label: data, data}))} onChange={({data}) => setEngine(data)} /></Row>
-        <Row><Field>{engine === qualityEngine ? "Adjustable Model Quality · INT4" : "Newer fixed-quality Optimized models"}. Allow 4 GB free. Downloads engine from GitLab and model 310.9.16 from RankFTW, or choose your own model.</Field></Row>
-        <Row><ToggleField label="Back up & replace conflicts" disabled={!!busy} checked={replace} onChange={setReplace} /></Row>
-        <Row><ToggleField label="Game closed, offline, no anti-cheat" disabled={!!busy} checked={confirmed} onChange={setConfirmed} /></Row>
-        <Row><ButtonItem disabled={!canInstall} description={busy || "Only if entitled to use the model. Extraction may take several minutes."}
-          onClick={() => void run("Downloading…", () => apply(true), true)}>Download and install</ButtonItem></Row>
-        <Row><ButtonItem disabled={!!busy} description={local || "310.9.16 · DLL or ZIP"} onClick={() => void run("Choosing file…", async () => {
-          const file = await openFilePicker(FileSelectionType.FILE, library.home, true, true, undefined, ["dll", "zip"]);
-          setLocal(file.realpath || file.path);
-        })}>Choose local file</ButtonItem></Row>
-        {local && <Row><ButtonItem disabled={!canInstall} onClick={() => void run("Preparing…", () => apply(false), true)}>Install local model</ButtonItem></Row>}
-      </>}
-    </PanelSection>}
+    {game && status && !installed && <>
+      <PanelSection title="2 · Windows game · Proton">
+        {game.account ? <>
+          <Note>{target ? target.exe : "Choose the game's Windows EXE, not its launcher. For wrappers, set launch variables in the launcher."}</Note>
+          <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => void run("Choosing EXE…", chooseExe)}>Choose game EXE</ButtonItem></Row>
+        </> : !targets.length ? <Note>No compatible Windows executable found.</Note> :
+          <Row><DropdownItem {...stacked} label="Game executable" disabled={!!busy} selectedOption={exe}
+            rgOptions={targets.map(t => ({ label: `${t.exe.slice(game.install_dir.length + 1)} · ${t.architecture}`, data: t.exe }))}
+            onChange={({data}) => { setExe(data); setConfirmed(false); setReplace(false); }} /></Row>}
+        {target && <>
+          <Row><DropdownItem {...stacked} label="Mode" disabled={!!busy} selectedOption={mode}
+            rgOptions={["Auto", "OptiScaler", "ReShade"].map(data => ({ label: data, data }))}
+            onChange={({data}) => { setMode(data); setConfirmed(false); }} /></Row>
+          <Note>{mode === "Auto" && `Auto → ${selected} · ${target.hint || "no upscaler found"}. `}
+            {selected === "OptiScaler" ? "Requires x64. Turn on DLSS, FSR or XeSS in game." : "DXGI · DirectX 10–12. Motion estimated by VORT."}</Note>
+        </>}
+      </PanelSection>
+      {target && <PanelSection title="3 · Install DLSSNR-AMD">
+        <Note>Install once per game. Each EXE needs a loader beside it and its own launch options.</Note>
+        {versionPicker}
+        <Note>RDNA 4 (RX 9000) only, not the Steam Deck iGPU. Never use online: anti-cheat can ban you.</Note>
+        <Note>Allow 4 GB free. Downloads the engine from GitLab. Model 310.9.16: {local || "download from RankFTW"}. Only install if entitled. Extraction can take minutes.</Note>
+        {advanced && <>
+          <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => void run("Choosing model…", async () => {
+            if (local) setLocal("");
+            else {
+              const file = await openFilePicker(FileSelectionType.FILE, library.home, true, true, undefined, ["dll", "zip"]);
+              setLocal(file.realpath || file.path);
+            }
+            setConfirmed(false);
+          })}>{local ? "Use model download" : "Use local DLL or ZIP"}</ButtonItem></Row>
+          <Row><ToggleField {...stacked} label="Back up & replace conflicts" disabled={!!busy} checked={replace} onChange={setReplace} /></Row>
+        </>}
+        {installAction}
+      </PanelSection>}
+    </>}
     {installed && <>
-      <PanelSection title={`${installed.mode} · ${installed.engine}`}>
-        {!!status?.missing && <Row><Field>Missing files: {status.missing}. Remove and reinstall.</Field></Row>}
-        <Row><Field>{installed.mode === "OptiScaler" ? "Enable an in-game upscaler. End: NR Control." : "Home: ReShade Add-ons."} Save to apply live. Network switches can take longer. History needs motion vectors.</Field></Row>
+      <PanelSection title="DLSSNR-AMD · installed">
+        <Note>{installed.mode} · {installed.engine}</Note>
+        {!!status?.missing && <Note>Missing files: {status.missing}. Remove and reinstall.</Note>}
+        <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Checking engine…", async () => {
+          const result = await checkEngine(appid); setUpgrade(result);
+          setEngine(result.version ?? installed.engine); setConfirmed(false); setAdvanced(false);
+          notify(result.message ?? `DLSSNR-AMD ${result.version} available.`);
+        })}>Check for engine updates</ButtonItem></Row>
+        {!switching && upgrade.message && <Note>{upgrade.message}</Note>}
+        {switching && <Note>{engine} · reuses models and keeps this game's profile and backups.</Note>}
+        {versionPicker}
+        {switching && installAction}
+        <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Checking launch options…", async () => notify(await configureLaunch(appid, true, installed.launch, game)))}>Configure Steam launch</ButtonItem></Row>
+        <Note>Close the game before removal. Originals are restored; your profile is kept.</Note>
+        <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Restoring…", uninstall)}>Remove from this game</ButtonItem></Row>
+      </PanelSection>
+      <PanelSection title="Game profile">
+        <Note>{installed.mode === "OptiScaler" ? "Enable an in-game upscaler. End: NR Control." : "Home: ReShade Add-ons."} Save to apply live. Network switches can take longer. History needs motion vectors.</Note>
         {toggle("NeuralUplift", "Neural rendering")}
         {choice("Model", "Model", models)}
         {installed.layers && settings.Model.endsWith("_OPTIMIZED") ? choice("ModelQuality", "Model Quality",
           settings.Model.startsWith("CC_SMALL") ? {0:"Quality", 2:"Performance", 3:"Ultra Performance"} :
           {0:"Quality", 1:"Balanced", 2:"Performance", 3:"Ultra Performance"}) :
-          <Row><Field>{installed.layers ? "Choose Optimized to adjust Model Quality." : "Model Quality is fixed by this engine."}</Field></Row>}
+          <Note>{installed.layers ? "Choose Optimized to adjust Model Quality." : "Model Quality is fixed by this engine."}</Note>}
         {slider("ResolutionScale", "Model resolution", 1, .35)}
         {choice("Style", "Style", {0:"Standard", 1:"Natural", 2:"Cinematic"})}
         {settings.Style !== "0" && toggle("StyleGrading", "Style grading")}
@@ -176,24 +251,15 @@ function Content() {
         {toggle("FixedNoisePattern", "Fixed Noise Pattern")}{toggle("InputHistory", "Input History")}
         {toggle("History16", "16-bit History")}{slider("FrameBlending", "Frame Blending", 1)}
         {saveButton}
-        {dirty && <Row><ButtonItem disabled={!!busy} onClick={() => setSettings(status!.settings)}>Discard edits</ButtonItem></Row>}
-        <Row><ButtonItem disabled={!!busy} description="Replace this game's profile with defaults." onClick={() => void run("Resetting…", () => save(true))}>Reset profile</ButtonItem></Row>
-      </PanelSection>
-      <PanelSection title="Engine · this game">
-        <Row><ButtonItem disabled={blocked} onClick={() => void run("Checking engine…", async () => {
-          setUpgrade({}); const result = await checkEngine(appid); setUpgrade(result); notify(result.message ?? `DLSSNR-AMD ${result.version} available.`);
-        })}>Check engine update</ButtonItem></Row>
-        {upgrade.version && <Row><ButtonItem disabled={blocked} description={busy || `Close game first. Keeps profile. ${!upgrade.layers ? "Fixed model quality replaces adjustable levels." : ""}`}
-          onClick={() => void run("Updating engine…", async () => finish(await updateEngine(appid, upgrade.version!)), true)}>Update engine · {upgrade.version}</ButtonItem></Row>}
-        <Row><ButtonItem disabled={blocked} onClick={() => void run("Checking launch options…", async () => notify(await configureLaunch(appid, true, installed.launch)))}>Configure Steam launch</ButtonItem></Row>
-        <Row><ButtonItem disabled={blocked} description="Close game first. Restore originals, keep profile." onClick={() => void run("Restoring…", uninstall)}>Remove from this game</ButtonItem></Row>
+        {dirty && <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => setSettings(status!.settings)}>Discard edits</ButtonItem></Row>}
+        <Row><ButtonItem {...stacked} disabled={!!busy} onClick={() => void run("Resetting…", () => save(true))}>Reset profile</ButtonItem></Row>
       </PanelSection>
     </>}
     <PanelSection title={`Plugin updates · ${library.version}`}>
-      <Row><ButtonItem disabled={blocked} onClick={() => void run("Checking GitHub…", async () => {
+      <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Checking GitHub…", async () => {
         setRelease({}); const result = await checkUpdate(); setRelease(result); notify(result.message ?? `Version ${result.version} available.`);
       })}>Check GitHub for updates</ButtonItem></Row>
-      {release.version && <Row><ButtonItem disabled={blocked} description={window.DeckyBackend?.call ? "Decky will ask for confirmation." : release.url}
+      {release.version && <Row><ButtonItem {...stacked} disabled={blocked} label="Confirm in Decky"
         onClick={() => void run("Verifying plugin…", async () => { await promptUpdate(await prepareUpdate(release.version!)); setMessage("Confirm the update in Decky."); })}>Update plugin · {release.version}</ButtonItem></Row>}
     </PanelSection>
   </>;

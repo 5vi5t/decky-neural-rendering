@@ -64,7 +64,7 @@ async def test(home):
     (game / 'dxgi.dll').write_bytes(b'original')
     status = await p.get_status('42')
     assert status['targets'][0]['automatic'] == mode
-    task = asyncio.create_task(p.install('42', str(exe), '', True, True, 'Auto', True))
+    task = asyncio.create_task(p.install('42', str(exe), '', True, True, 'Auto', True, main.dnr.QUALITY_ENGINE))
     stages = set()
     while not task.done():
         info = await p.progress()

@@ -17,9 +17,9 @@ from typing import Any
 
 import decky
 try:  # Loader adds py_modules to sys.path.
-    import dnr
+    import dnr, dnr_library
 except ModuleNotFoundError:  # Source checkout.
-    from py_modules import dnr
+    from py_modules import dnr, dnr_library
 
 INI, sha256, verified_copy = dnr.INI, dnr.sha256, dnr.verified_copy
 
@@ -142,6 +142,7 @@ def verify_update(path: Path, version: str) -> None:
         if (json.loads(archive.read(prefix + "plugin.json"))["name"] != "Decky Neural Rendering"
                 or json.loads(archive.read(prefix + "package.json"))["version"] != version
                 or prefix + "py_modules/dnr.py" not in names or prefix + "engines.json" not in names
+                or prefix + "py_modules/dnr_library.py" not in names
                 or prefix + "dist/index.js" not in names or prefix + "main.py" not in names
                 or archive.testzip() is not None):
             raise ValueError("Incomplete or mismatched plugin update")
@@ -164,6 +165,7 @@ class Plugin:
     def __init__(self):
         self._lock = asyncio.Lock()
         self._progress = {}
+        self._picked = {}
 
     def _root(self) -> Path:
         return Path(decky.DECKY_PLUGIN_DIR).resolve()
@@ -174,7 +176,7 @@ class Plugin:
         return root
 
     def _manifest_path(self, appid: str) -> Path:
-        if not re.fullmatch(r"[0-9]+", appid):
+        if not re.fullmatch(r"(?:shortcut-[0-9]+-)?[0-9]+", appid):
             raise ValueError("invalid Steam app ID")
         path = self._data() / "installs" / f"{appid}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -195,7 +197,8 @@ class Plugin:
 
     def _steam_roots(self) -> list[Path]:
         home = Path(decky.DECKY_USER_HOME).expanduser()
-        candidates = [home / ".local/share/Steam", home / ".steam/steam", home / ".steam/root"]
+        candidates = [home / ".local/share/Steam", home / ".steam/steam", home / ".steam/root",
+                      home / ".var/app/com.valvesoftware.Steam/.local/share/Steam"]
         roots: list[Path] = []
         for candidate in candidates:
             resolved = candidate.resolve()
@@ -214,37 +217,64 @@ class Plugin:
     def _games(self) -> list[dict[str, Any]]:
         found: dict[str, dict[str, Any]] = {}
         for root in self._steam_roots():
+            for shortcut in dnr_library.shortcut_games(root, Path(decky.DECKY_USER_HOME)):
+                found.setdefault(shortcut['appid'], shortcut)
             apps = root / "steamapps"
             if not apps.is_dir():
                 continue
             for manifest in apps.glob("appmanifest_*.acf"):
-                text = manifest.read_text(encoding="utf-8", errors="replace")
+                try:
+                    text = manifest.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
                 appid = vdf_value(text, "appid")
                 install_dir = vdf_value(text, "installdir")
                 name = vdf_value(text, "name")
-                game = (apps / "common" / install_dir).resolve()
-                if appid.isascii() and appid.isdigit() and name and game.is_dir() and str(game).startswith(str((apps / "common").resolve()) + os.sep):
-                    found[appid] = {"appid": appid, "name": name, "install_dir": str(game)}
+                if not re.fullmatch('[0-9]+', appid) or not name:
+                    continue
+                if dnr_library.is_tool(appid, name, install_dir) and not self._manifest_path(appid).exists():
+                    continue
+                game = (apps / 'common' / install_dir).resolve()
+                if game.is_dir() and (apps / 'common').resolve() in game.parents:
+                    found[appid] = {'appid': appid, 'name': name, 'install_dir': str(game)}
         return sorted(found.values(), key=lambda game: game["name"].casefold())
 
     def _game(self, appid: str) -> dict[str, Any]:
-        if not appid.isdigit():
-            raise ValueError("invalid Steam app ID")
         for game in self._games():
             if game["appid"] == appid:
                 return game
-        raise ValueError("installed Steam game was not found")
+        raise ValueError("Game not found. Refresh the library.")
 
     def _targets(self, game: dict[str, Any]) -> list[dict[str, str]]:
-        root = Path(game["install_dir"]).resolve()
+        direct = 'shortcut' in game
+        if direct:
+            # Never recursively scan the parent of an arbitrary shortcut (e.g.
+            # /usr/bin, a user's home, or a folder shared by several games).
+            record = self._read_manifest(game['appid'])
+            picked = self._picked.get(game['appid'])
+            path = record['exe'] if record else picked or game['shortcut']
+            if not path or not Path(path).is_absolute():
+                return []
+            exe = Path(path)
+            if exe.is_symlink() or exe.suffix.casefold() != '.exe' or not exe.is_file():
+                return []
+            exe = exe.resolve()
+            root = exe.parent
+            if root.stat().st_uid != Path(decky.DECKY_USER_HOME).stat().st_uid or not os.access(root, os.W_OK):
+                return []
+            candidates = [exe]
+        else:
+            root = Path(game['install_dir']).resolve()
+            candidates = root.rglob('*.[eE][xX][eE]')
         result: list[dict[str, str]] = []
         hints = {"nvngx_dlss.dll", "libxess.dll", "libxess_dx11.dll", "ffx_fsr2_api_x64.dll",
                  "ffx_fsr3upscaler_x64.dll", "amd_fidelityfx_dx12.dll", "sl.dlss.dll"}
-        hint = next((p.name for p in root.rglob("*.[dD][lL][lL]")
+        dlls = root.glob('*.[dD][lL][lL]') if direct else root.rglob('*.[dD][lL][lL]')
+        hint = next((p.name for p in dlls
                      if p.name.lower() in hints and p.is_file() and not p.is_symlink()
                      and 'optiscaler' not in (part.lower() for part in p.parts)), '')
         ignored = ("crashreport", "easyanticheat", "eac_launcher", "uninstall", "setup", "launcher", "redist")
-        for executable in root.rglob("*.[eE][xX][eE]"):
+        for executable in candidates:
             if len(result) >= 80:
                 break
             lowered = executable.name.casefold()
@@ -317,8 +347,33 @@ class Plugin:
             return await asyncio.to_thread(self._prepare_update, version)
 
     async def list_games(self) -> dict[str, Any]:
-        return {"games": await asyncio.to_thread(self._games), "version": self._version(),
-                "home": decky.DECKY_USER_HOME, "engines": list(self._catalog())}
+        games = await asyncio.to_thread(self._games)
+        managed = {p.stem for p in (self._data() / 'installs').glob('*.json')}
+        for game in games:
+            game['managed'] = game['appid'] in managed
+        return {"games": games, "version": self._version(),
+                "home": decky.DECKY_USER_HOME, "engines": sorted(self._catalog(), key=dnr.version_key, reverse=True)}
+
+    async def pick_exe(self, appid: str, path: str):
+        async with self._lock:
+            game = await asyncio.to_thread(self._game, appid)
+            if 'shortcut' not in game or self._read_manifest(appid):
+                raise ValueError('Choose an unmanaged non-Steam shortcut')
+            # Only the explicit picker may extend the target allowlist. _install
+            # still re-checks the exact file, path and PE architecture twice.
+            previous = self._picked.get(appid)
+            self._picked[appid] = path
+            try:
+                status = await asyncio.to_thread(self._status, appid)
+                if not status['targets']:
+                    raise ValueError('Select the actual Windows game EXE in a writable game folder')
+                return status
+            except Exception:
+                if previous is None:
+                    self._picked.pop(appid, None)
+                else:
+                    self._picked[appid] = previous
+                raise
 
     async def remove(self, appid: str) -> dict[str, Any]:
         async with self._lock:
@@ -469,6 +524,19 @@ class Plugin:
         self._report('Complete', 100)
         return {'message': f"{info['mode']} · {info['engine']}. Restart the game.", 'launch': info['launch']}
 
+    def _latest(self):
+        catalog = self._catalog()
+        bundled = max(catalog, key=dnr.version_key)
+        warning = ''
+        try:
+            remote = dnr.newer(bundled)
+            if remote.get('version'):
+                return remote['version'], remote['package'], warning
+        except OSError:
+            # GitHub can be unreachable while GitLab and local models work.
+            warning = 'Online check failed. Using the bundled catalog.'
+        return bundled, catalog[bundled], warning
+
     def _install(self, appid, exe, model_path, replace, download, request, version, old=None):
         self._report('Checking game and package', 1)
         if not old and self._read_manifest(appid):
@@ -477,15 +545,22 @@ class Plugin:
         directory = Path(target['directory'])
         arch = target['architecture']
         mode = dnr.choose(request, arch, target['hint'])
+        warning = ''
         if old:
             if str(directory) != old['directory'] or arch != old['architecture']:
                 raise ValueError('Game moved or changed architecture')
-            update = dnr.newer(old['engine'])
-            if update.get('version') != version or not version:
-                raise ValueError('Engine changed. Check again.')
-            package = update['package']
+            if version == old['engine']:
+                raise ValueError('This engine is already installed')
+            package = self._catalog().get(version)
+            if not package:
+                update = dnr.newer(old['engine'])
+                if update.get('version') != version or not version:
+                    raise ValueError('Engine changed. Check again.')
+                package = update['package']
         else:
-            package = self._catalog()[version]
+            package = self._catalog().get(version)
+            if not package and version != 'latest':
+                raise ValueError('Choose a listed DLSSNR-AMD version')
             for record in (self._data() / 'installs').glob('*.json'):
                 if json.loads(record.read_text())['directory'] == str(directory):
                     raise ValueError('This directory is managed for another game')
@@ -493,6 +568,9 @@ class Plugin:
                 raise ValueError('Remove the upstream installation first')
             if not replace and any((directory / f).exists() for f in ('dxgi.dll', INI)):
                 raise ValueError('Existing files: enable backup and replace or move them first')
+            if version == 'latest':
+                self._report('Checking for the latest tested DLSSNR-AMD', 1)
+                version, package, warning = self._latest()
         info = dict(mode=mode, engine=version, layers=package['layers'],
                     launch=dnr.launch(directory, mode, package['layers']))
         with tempfile.TemporaryDirectory(dir=self._data()) as temp:
@@ -502,10 +580,13 @@ class Plugin:
             stage = dnr.prepare(work, root, package, arch, mode, source, self._report)
             if self._target(appid, exe)[1]['architecture'] != arch:
                 raise ValueError('Game changed while preparing')
-            return self._deploy(game, target, stage, info, replace, old, work)
+            result = self._deploy(game, target, stage, info, replace, old, work)
+            if warning:
+                result['message'] += ' ' + warning
+            return result
 
     async def install(self, appid, exe, model_path, backup_replace, anti_cheat_acknowledged,
-                      mode='Auto', download=False, version=dnr.QUALITY_ENGINE):
+                      mode='Auto', download=False, version='latest'):
         if anti_cheat_acknowledged is not True:
             raise ValueError('Confirm this is an offline game with no anti-cheat')
         async with self._lock:
@@ -513,9 +594,12 @@ class Plugin:
                                            download is True, mode, version)
 
     async def check_engine(self, appid):
-        result = await asyncio.to_thread(dnr.newer, self._installed(appid)['engine'])
-        return {'version': result.get('version'), 'message': result.get('message'),
-                'layers': result.get('package', {}).get('layers')}
+        current = self._installed(appid)['engine']
+        version, package, warning = await asyncio.to_thread(self._latest)
+        if dnr.version_key(version) <= dnr.version_key(current):
+            return {'message': warning or f'No newer tested engine than {current}.'}
+        return {'version': version, 'layers': package['layers'],
+                'message': f'{warning} DLSSNR-AMD {version} available.'.strip()}
 
     async def update_engine(self, appid, version):
         async with self._lock:

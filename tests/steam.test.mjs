@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { configureLaunch, launchOption, promptUpdate } from '../src/steam.ts';
+import { configureLaunch, launchOption, promptUpdate, visibleGames } from '../src/steam.ts';
 
 function client(value) {
   const storage = new Map();
@@ -61,4 +61,83 @@ test('INT4 launch path follows an engine update and clean uninstall', async () =
   await configureLaunch('42', true, launchOption);
   await configureLaunch('42', false);
   assert.deepEqual(writes, [[42, layer], [42, launchOption], [42, '']]);
+});
+
+test('Steam metadata excludes tools, keeps games/demos and scopes shortcuts to the current account', () => {
+  const types = [1, 2, 4, 8, 32, 128, 8192, 65536, 0];
+  globalThis.window = {App: {GetCurrentUser: () => ({strSteamID: '76561197960265735'})},
+    appStore: {GetAppOverviewByAppID: id => ({app_type: types[id]})}};
+  const games = types.map((_, i) => ({appid: String(i)}));
+  games.push({account: '7', appid: 'shortcut-7-3000000000'}, {account: '8', appid: 'shortcut-8-3000000000'});
+  assert.deepEqual(visibleGames(games).map(g => g.appid), ['0', '3', '7', '8', 'shortcut-7-3000000000']);
+  delete window.appStore;
+  assert.equal(visibleGames(games).length, games.length - 1);
+});
+
+const shortcutId = 'shortcut-7-3300000000';
+const direct = {appid: shortcutId, account: '7', shortcut: '/games/Game.exe'};
+
+function shortcutClient(options = '') {
+  const writes = client('');
+  const reads = [];
+  globalThis.window = {App: {GetCurrentUser: () => ({strSteamID: '76561197960265735'})}};
+  globalThis.SteamClient.Apps = {
+    RegisterForAppDetails(id, callback) {
+      reads.push([id, options]);
+      // Steam's shortcut properties screen reads the same field as regular games.
+      callback({unAppID: id, strLaunchOptions: options});
+      return {unregister() {}};
+    },
+    SetShortcutLaunchOptions(id, value) { writes.push([id, value]); options = value; },
+  };
+  return {writes, reads, edit(value) { options = value; }};
+}
+
+test('direct shortcut: verify strLaunchOptions after install, engine switch and removal', async () => {
+  const {writes, reads} = shortcutClient();
+  const layer = `VK_ADD_LAYER_PATH='/games/int4' VK_INSTANCE_LAYERS=VK_LAYER_DLSSNR_int4 ${launchOption}`;
+  assert.equal(await configureLaunch(shortcutId, true, launchOption, direct), 'Steam launch options set.');
+  assert.equal(await configureLaunch(shortcutId, true, layer, direct), 'Steam launch options set.');
+  assert.equal(await configureLaunch(shortcutId, false, undefined, direct), 'Steam launch options restored.');
+  assert.deepEqual(writes, [[3300000000, launchOption], [3300000000, layer], [3300000000, '']]);
+  assert.deepEqual(reads, ['', launchOption, launchOption, layer, layer, ''].map(value => [3300000000, value]));
+});
+
+test('shortcut: leave pre-existing options and subsequent user edits intact', async () => {
+  const {writes, edit} = shortcutClient('--existing-argument');
+  assert.match(await configureLaunch(shortcutId, true, launchOption, direct), /Existing options kept/);
+  edit(launchOption);
+  assert.match(await configureLaunch(shortcutId, true, launchOption, direct), /already set/);
+  assert.match(await configureLaunch(shortcutId, false, undefined, direct), /left unchanged/);
+  assert.deepEqual(writes, []);
+  edit('');
+  await configureLaunch(shortcutId, true, launchOption, direct);
+  edit(`${launchOption} -fullscreen`);
+  assert.match(await configureLaunch(shortcutId, true, launchOption, direct), /Existing options kept/);
+  assert.match(await configureLaunch(shortcutId, false, undefined, direct), /left unchanged/);
+  assert.deepEqual(writes, [[3300000000, launchOption]]);
+});
+
+test('shortcut: prefer Steam’s current field, only fall back when it is missing', async () => {
+  const {writes} = shortcutClient();
+  const details = {strLaunchOptions: '--user', strShortcutLaunchOptions: ''};
+  SteamClient.Apps.RegisterForAppDetails = (_, callback) => {
+    callback(details);
+    return {unregister() {}};
+  };
+  assert.match(await configureLaunch(shortcutId, true, launchOption, direct), /Existing options kept/);
+  details.strShortcutLaunchOptions = '--user';
+  delete details.strLaunchOptions;
+  assert.match(await configureLaunch(shortcutId, true, launchOption, direct), /Existing options kept/);
+  assert.deepEqual(writes, []);
+});
+
+test('never access launch options for wrappers or another account', async () => {
+  const {writes, reads} = shortcutClient();
+  for (const game of [{...direct, shortcut: ''}, {...direct, appid: 'shortcut-8-3300000000', account: '8'}]) {
+    assert.match(await configureLaunch(game.appid, true, launchOption, game), /manually/);
+    await configureLaunch(game.appid, false, undefined, game);
+  }
+  assert.deepEqual(reads, []);
+  assert.deepEqual(writes, []);
 });

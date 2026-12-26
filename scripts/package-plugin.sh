@@ -10,7 +10,7 @@ python3 - "$root" "release/decky-neural-rendering-v$version.zip" <<'PY'
 from pathlib import Path
 import sys, zipfile
 root, output = map(Path, sys.argv[1:])
-include = ('dist/index.js', 'engines.json', 'py_modules/dnr.py', 'main.py', 'plugin.json', 'package.json', 'README.md', 'LICENSE', 'THIRD_PARTY.md')
+include = ('dist/index.js', 'engines.json', 'py_modules/dnr.py', 'py_modules/dnr_library.py', 'main.py', 'plugin.json', 'package.json', 'README.md', 'LICENSE', 'THIRD_PARTY.md')
 files = []
 for item in include:
     path = root / item

@@ -105,6 +105,121 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await self.plugin.install('42', '/unlisted.exe', '', False, True)
 
+    def shortcuts(self, account, *entries):
+        file = self.home / f'.steam/steam/userdata/{account}/config/shortcuts.vdf'
+        file.parent.mkdir(parents=True, exist_ok=True)
+        data = bytearray(b'\x00shortcuts\x00')
+        for i, (appid, name, exe) in enumerate(entries):
+            data += b'\x00' + str(i).encode() + b'\x00\x02appid\x00' + appid.to_bytes(4, 'little')
+            for k, v in [('AppName', name), ('exe', f'"{exe}"'), ('StartDir', f'"{self.game}"')]:
+                data += b'\x01' + k.encode() + b'\x00' + v.encode() + b'\x00'
+            data += b'\x00tags\x00\x010\x00Action\x00\x08\x08'
+        file.write_bytes(data + b'\x08\x08')
+        return file
+
+    async def test_shortcut_scoping_picker_and_corrupt_library(self):
+        direct, wrapper = 'shortcut-7-3300000000', 'shortcut-7-3300000001'
+        self.shortcuts(7, (3300000000, 'Игра', self.exe.name), (3300000001, 'Heroic', '/usr/bin/flatpak'))
+        self.shortcuts(8, (3300000000, 'Another', str(self.exe)))
+        self.shortcuts(9).write_bytes(b'\x00shortcuts\x00\x00broken')
+        games = {g['appid']: g for g in (await self.plugin.list_games())['games']}
+        self.assertEqual(set(games), {'42', '43', direct, wrapper, 'shortcut-8-3300000000'})
+        self.assertEqual(games[direct]['name'], 'Игра')
+        self.assertEqual(games[direct]['shortcut'], str(self.exe))
+        other = self.game / 'Other.exe'
+        other.write_bytes(self.exe.read_bytes())
+        self.assertEqual([t['exe'] for t in (await self.plugin.get_status(direct))['targets']], [str(self.exe)])
+        self.assertFalse((await self.plugin.get_status(wrapper))['targets'])
+        with self.assertRaises(ValueError):
+            self.plugin._target(direct, str(other))
+        with self.assertRaises(ValueError):
+            await self.plugin.pick_exe('42', str(other))
+        self.assertEqual((await self.plugin.pick_exe(wrapper, str(other)))['targets'][0]['exe'], str(other))
+        link = self.game / 'linked.exe'
+        link.symlink_to(other)
+        for bad in (link, self.home / 'Missing.exe', self.game, 'relative.exe'):
+            with self.assertRaises(ValueError):
+                await self.plugin.pick_exe(wrapper, str(bad))
+        self.deploy(wrapper)
+        self.assertEqual(main.Plugin()._target(wrapper, str(other))[1]['exe'], str(other))
+        self.assertFalse((await self.plugin.get_status(direct))['installed'])
+        with self.assertRaisesRegex(ValueError, 'managed for another game'):
+            await self.plugin.install(direct, str(self.exe), '', False, True)
+        await self.plugin.remove(wrapper)
+        self.assertTrue(other.is_file())
+        for bad in ('shortcut-7-../7', 'shortcut-7-42/3', '../42'):
+            with self.assertRaises(ValueError):
+                await self.plugin.get_status(bad)
+
+    async def test_runtime_filter_does_not_hide_unrelated_games(self):
+        apps = self.game.parents[1]
+        for idx, name in enumerate(('Legacy Steam Runtime', 'Steam Linux Runtime 1.0 (scout)',
+                'Steam Linux Runtime 3.0 (sniper)', 'Steamworks Common Redistributables',
+                'Proton - Experimental', 'Proton 10.0', 'Proton Hotfix', 'Proton EasyAntiCheat Runtime',
+                'Proton BattlEye Runtime', 'SteamVR', 'Proton Pulse', 'Experimental Racing'), 100):
+            (apps / f'appmanifest_{idx}.acf').write_text(f'"appid" "{idx}" "name" "{name}" "installdir" "Test"')
+        (apps / 'appmanifest_228980.acf').write_text('"appid" "228980" "name" "Localized" "installdir" "Test"')
+        self.assertEqual({g['name'] for g in (await self.plugin.list_games())['games']},
+                         {'Тест', 'Second', 'Proton Pulse', 'Experimental Racing'})
+
+    async def test_shortcut_install_selected_version_and_switch_both_ways(self):
+        self.shortcuts(7, (3300000000, 'Игра', str(self.exe)))
+        appid = 'shortcut-7-3300000000'
+        catalog = self.plugin._catalog()
+        quality, fixed = catalog
+        proxy = self.game / 'dxgi.dll'
+        proxy.write_bytes(b'original')
+        # Substitute only large downloads / upstream build. Exercise the RPC,
+        # catalog routing, deployment, actual files and manifests on disk.
+        def stage(work, root, package, arch, mode, source, report):
+            result = work / 'stage'
+            (result / 'dlssnr-amd').mkdir(parents=True)
+            (result / 'dxgi.dll').write_text(package['x86_64']['sha256'])
+            (result / main.INI).write_text(TEMPLATE)
+            return result
+        with patch.object(main.dnr, 'fetch') as fetch, patch.object(main, 'stage_model') as model, \
+             patch.object(main.dnr, 'prepare', side_effect=stage), patch.object(main.dnr, 'newer') as remote:
+            with self.assertRaises(ValueError):
+                await self.plugin.install(appid, str(self.exe), '', True, True, 'Auto', True, 'unlisted')
+            fetch.assert_not_called()
+            await self.plugin.install(appid, str(self.exe), '', True, True, 'Auto', True, fixed)
+            await self.plugin.save_settings(appid, {'Intensity': '.65'})
+            for version in (fixed, quality, fixed):
+                if version != self.plugin._installed(appid)['engine']:
+                    await self.plugin.update_engine(appid, version)
+                self.assertEqual(fetch.call_args.args[1:3], (version, catalog[version]))
+                self.assertEqual(proxy.read_text(), catalog[version]['x86_64']['sha256'])
+                self.assertEqual(self.plugin._installed(appid)['layers'], catalog[version]['layers'])
+                self.assertIn('NRIntensity = 0.65', self.ini.read_text())
+            remote.assert_not_called()
+            model.assert_called_once()
+        await self.plugin.remove(appid)
+        self.assertEqual(proxy.read_bytes(), b'original')
+
+    async def test_default_latest_and_update_check(self):
+        catalog = self.plugin._catalog()
+        quality, fixed = catalog
+        self.assertEqual((await self.plugin.list_games())['engines'][0], fixed)
+        remote = {'version': '0.1.3', 'package': catalog[fixed]}
+        # Stop just before the network transfer; verify the exact package chosen.
+        for response, expected in (({}, fixed), (OSError('offline'), fixed), (remote, '0.1.3')):
+            with patch.object(main.dnr, 'newer', side_effect=[response]) as check, \
+                 patch.object(main.dnr, 'fetch', side_effect=InterruptedError()) as fetch:
+                with self.assertRaises(InterruptedError):
+                    await self.plugin.install('42', str(self.exe), '', False, True, 'Auto', True)
+                check.assert_called_once_with(fixed)
+                self.assertEqual(fetch.call_args.args[1:3], (expected, catalog[fixed]))
+                self.assertFalse(self.ini.exists())
+        self.deploy()
+        with patch.object(main.dnr, 'newer', side_effect=[{}, remote]):
+            self.assertEqual((await self.plugin.check_engine('42'))['version'], fixed)
+            self.assertEqual((await self.plugin.check_engine('42'))['version'], '0.1.3')
+        self.assertEqual(self.plugin._installed('42')['engine'], '0.1.1')  # check alone never updates
+        self.deploy(old=self.plugin._installed('42'))
+        with patch.object(main.dnr, 'newer', side_effect=[{}, OSError('offline')]):
+            self.assertIn('No newer', (await self.plugin.check_engine('42'))['message'])
+            self.assertIn('failed', (await self.plugin.check_engine('42'))['message'])
+
     async def test_profiles_reset_reinstall(self):
         self.deploy()
         self.deploy('43')
@@ -192,7 +307,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         main.verify_update(ZIP, VERSION)
         with zipfile.ZipFile(ZIP) as archive:
             self.assertFalse(any(name.endswith(('.dll', '.bin', '.asi')) for name in archive.namelist()))
-            for path in ('dist/index.js', 'engines.json', 'main.py', 'py_modules/dnr.py', 'LICENSE'):
+            for path in ('dist/index.js', 'engines.json', 'main.py', 'py_modules/dnr.py', 'py_modules/dnr_library.py', 'LICENSE'):
                 self.assertEqual(archive.read('decky-neural-rendering/' + path), (ROOT / path).read_bytes())
             self.assertIn(b'bit-bot-bit', archive.read('decky-neural-rendering/LICENSE'))
 
