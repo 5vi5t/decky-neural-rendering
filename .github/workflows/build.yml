@@ -31,5 +31,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: decky-neural-rendering
-          path: release/*.zip
+          path: |
+            release/*.zip
+            release/update.json
           if-no-files-found: error

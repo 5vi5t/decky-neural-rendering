@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import struct
 import tempfile
 import urllib.error
@@ -104,14 +105,42 @@ def game_path(directory: Path, relative: str) -> Path:
     return path
 
 
-def latest_release(current: str) -> dict[str, Any]:
-    url = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
+def github_open(url: str, timeout: int):
+    # Loader bundles certifi; embedded Python may not see SteamOS's CA paths.
+    context = ssl.create_default_context()
     try:
-        with urllib.request.urlopen(url, timeout=15) as response:
-            release = json.load(response)
+        import certifi
+    except ImportError:
+        pass  # Standalone Python uses the OS trust store.
+    else:
+        context.load_verify_locations(cafile=certifi.where())
+    request = urllib.request.Request(url, headers={"User-Agent": "Decky-Neural-Rendering"})
+    return urllib.request.urlopen(request, timeout=timeout, context=context)
+
+
+def release_metadata() -> dict[str, Any]:
+    try:
+        with github_open(f"https://api.github.com/repos/{REPOSITORY}/releases/latest", 12) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code not in (403, 429) and error.code < 500:
+            raise
+        error.close()
+    except OSError:
+        pass
+    # Shared IPs can exhaust the anonymous API quota. Use the same stable
+    # release's packaged metadata via github.com, never an unverified ZIP.
+    with github_open(f"https://github.com/{REPOSITORY}/releases/latest/download/update.json", 12) as response:
+        return json.load(response)
+
+
+def latest_release(current: str) -> dict[str, Any]:
+    try:
+        release = release_metadata()
     except urllib.error.HTTPError as error:
         if error.code == 404:
-            return {"message": "No stable GitHub release published yet."}
+            error.close()
+            return {"message": "No stable release metadata found. Retry later or check GitHub Releases."}
         raise
     tag = release["tag_name"]
     if release["draft"] or release["prerelease"] or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
@@ -124,7 +153,8 @@ def latest_release(current: str) -> dict[str, Any]:
         if asset["name"] != filename:
             continue
         digest = asset.get("digest") or ""
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or not 0 < asset["size"] <= 128 * 1024**2:
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or (
+                type(asset.get("size")) is not int or not 0 < asset["size"] <= 128 * 1024**2):
             raise ValueError("Invalid release size or missing GitHub SHA-256")
         return {"version": version, "hash": digest[7:], "size": asset["size"],
                 "url": f"https://github.com/{REPOSITORY}/releases/download/{tag}/{filename}"}
@@ -323,6 +353,9 @@ class Plugin:
 
     async def _main(self) -> None:
         (self._data() / "update.zip").unlink(missing_ok=True)
+        for path in self._data().glob("update-*.zip"):
+            if re.fullmatch(r"update-[0-9a-f]{64}\.zip", path.name):
+                path.unlink(missing_ok=True)
 
     async def check_update(self) -> dict[str, Any]:
         return await asyncio.to_thread(latest_release, self._version())
@@ -333,10 +366,11 @@ class Plugin:
         info = latest_release(self._version())
         if not version or info.get("version") != version:
             raise ValueError("Release changed. Check for updates again.")
-        destination = self._data() / "update.zip"
+        # A retry must not replace the bytes of a different pending prompt.
+        destination = self._data() / f"update-{info['hash']}.zip"
         with tempfile.TemporaryDirectory(dir=self._data()) as scratch:
             path = Path(scratch) / "update.zip"
-            with urllib.request.urlopen(info["url"], timeout=60) as response:
+            with github_open(info["url"], 60) as response:
                 verified_copy(response, path, info["size"], info["hash"])
             verify_update(path, version)
             path.replace(destination)

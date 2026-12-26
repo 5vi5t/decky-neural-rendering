@@ -39,6 +39,17 @@ function Note({ children }: { children: ReactNode }) {
   </div></Row>;
 }
 
+// Decky's RPC can remain pending across disconnects. Time out each step
+// separately so a late download cannot open an unexpected install prompt.
+async function within<T>(request: Promise<T>, seconds: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Timed out. Check your connection and retry.")), seconds * 1000);
+  });
+  try { return await Promise.race([request, deadline]); }
+  finally { clearTimeout(timer!); }
+}
+
 function Content() {
   const [library, setLibrary] = useState<Library>({ games: [], home: "", version: "", engines: [] });
   const [appid, setAppid] = useState("");
@@ -54,6 +65,8 @@ function Content() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState("");
   const [release, setRelease] = useState<Release>({});
+  const [checking, setChecking] = useState(false);
+  const [updateMessage, setUpdateMessage] = useState("");
   const [upgrade, setUpgrade] = useState<Release>({});
   const game = library.games.find(g => g.appid === appid);
   const targets = status?.targets ?? [];
@@ -86,6 +99,33 @@ function Content() {
     if (track) timer = setTimeout(poll, 350);
     try { await action(); } catch (e) { notify(e instanceof Error ? e.message : String(e)); }
     finally { active = false; clearTimeout(timer!); setBusy(""); }
+  }
+  async function checkPlugin() {
+    if (checking || busy) return;
+    setChecking(true);
+    setRelease({});
+    setUpdateMessage("Checking GitHub…");
+    try {
+      const result = await within(checkUpdate(), 35);
+      if (!result.version && !result.message) throw new Error("Empty release information.");
+      setRelease(result);
+      setUpdateMessage(result.version ? `Version ${result.version} available. Select Update plugin below.` : result.message!);
+    } catch (e) {
+      setUpdateMessage(`GitHub check failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally { setChecking(false); }
+  }
+  async function updatePlugin() {
+    if (blocked || checking || !release.version) return;
+    setBusy("Verifying plugin…");
+    setUpdateMessage("Downloading and verifying plugin…");
+    try {
+      const update = await within(prepareUpdate(release.version), 100);
+      setUpdateMessage("Requesting Decky confirmation…");
+      await within(promptUpdate(update), 15);
+      setUpdateMessage("Confirm the update in Decky. If cancelled, select Update plugin again.");
+    } catch (e) {
+      setUpdateMessage(`Update failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally { setBusy(""); }
   }
   async function select(id: string) {
     setAppid(id); setStatus(undefined); setExe(""); setConfirmed(false); setReplace(false);
@@ -256,11 +296,11 @@ function Content() {
       </PanelSection>
     </>}
     <PanelSection title={`Plugin updates · ${library.version}`}>
-      <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Checking GitHub…", async () => {
-        setRelease({}); const result = await checkUpdate(); setRelease(result); notify(result.message ?? `Version ${result.version} available.`);
-      })}>Check GitHub for updates</ButtonItem></Row>
+      <Note>{updateMessage || busy || "Check for a newer plugin version. Game files stay unchanged."}</Note>
+      {dirty && <Note>Save or discard profile edits before installing an update.</Note>}
+      <Row><ButtonItem {...stacked} disabled={checking || !!busy} onClick={checkPlugin}>Check GitHub for updates</ButtonItem></Row>
       {release.version && <Row><ButtonItem {...stacked} disabled={blocked} label="Confirm in Decky"
-        onClick={() => void run("Verifying plugin…", async () => { await promptUpdate(await prepareUpdate(release.version!)); setMessage("Confirm the update in Decky."); })}>Update plugin · {release.version}</ButtonItem></Row>}
+        onClick={updatePlugin}>Update plugin · {release.version}</ButtonItem></Row>}
     </PanelSection>
   </>;
 }

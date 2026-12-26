@@ -1,8 +1,10 @@
+from email.message import Message
 import io
 import json
 from pathlib import Path
 import sys
 import tempfile
+import urllib.error
 from types import ModuleType
 import unittest
 from unittest.mock import patch
@@ -311,11 +313,40 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(archive.read('decky-neural-rendering/' + path), (ROOT / path).read_bytes())
             self.assertIn(b'bit-bot-bit', archive.read('decky-neural-rendering/LICENSE'))
 
+    async def test_update_without_api_quota(self):
+        metadata = ZIP.with_name('update.json').read_bytes()
+        urls = []
+        def limited(request, timeout, context):
+            url = request.full_url
+            urls.append(url)
+            if url == f'https://api.github.com/repos/{main.REPOSITORY}/releases/latest':
+                raise urllib.error.HTTPError(url, 403, 'rate limit', Message(), None)
+            if url == f'https://github.com/{main.REPOSITORY}/releases/latest/download/update.json':
+                return io.BytesIO(metadata)
+            self.assertEqual(url, f'https://github.com/{main.REPOSITORY}/releases/download/v{VERSION}/{ZIP.name}')
+            return ZIP.open('rb')
+        with patch('urllib.request.urlopen', side_effect=limited), patch.object(self.plugin, '_version', return_value='0.3.0'):
+            self.assertEqual((await self.plugin.check_update())['version'], VERSION)
+            self.assertEqual(len(urls), 2)
+            update = await self.plugin.prepare_update(VERSION)
+            self.assertEqual(Path(update['artifact'][7:]).read_bytes(), ZIP.read_bytes())
+            self.assertEqual(update['hash'], main.sha256(ZIP))
+            self.assertNotIn('version', main.latest_release(VERSION))
+            # Refuse bad fallback metadata before downloading anything.
+            release = json.loads(metadata)
+            release['assets'][0]['digest'] = ''
+            metadata = json.dumps(release).encode()
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                await self.plugin.check_update()
+
     async def test_update_staging_and_downgrade_guard(self):
         digest = main.sha256(ZIP)
         release = {'tag_name': f'v{VERSION}', 'draft': False, 'prerelease': False, 'assets': [
             {'name': ZIP.name, 'digest': f'sha256:{digest}', 'size': ZIP.stat().st_size}]}
-        def fetch(url, timeout):
+        def fetch(request, timeout, context):
+            self.assertTrue(context.check_hostname)
+            self.assertEqual(context.verify_mode, main.ssl.CERT_REQUIRED)
+            url = request.full_url
             if url == f'https://api.github.com/repos/{main.REPOSITORY}/releases/latest':
                 return io.BytesIO(json.dumps(release).encode())
             self.assertEqual(url, f'https://github.com/{main.REPOSITORY}/releases/download/v{VERSION}/{ZIP.name}')

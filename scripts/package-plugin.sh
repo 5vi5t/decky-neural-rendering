@@ -8,7 +8,7 @@ mkdir -p release
 version=$(node -p "require('./package.json').version")
 python3 - "$root" "release/decky-neural-rendering-v$version.zip" <<'PY'
 from pathlib import Path
-import sys, zipfile
+import hashlib, json, sys, zipfile
 root, output = map(Path, sys.argv[1:])
 include = ('dist/index.js', 'engines.json', 'py_modules/dnr.py', 'py_modules/dnr_library.py', 'main.py', 'plugin.json', 'package.json', 'README.md', 'LICENSE', 'THIRD_PARTY.md')
 files = []
@@ -22,5 +22,13 @@ with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as arch
     for path in sorted(files):
         if not path.is_dir() and '__pycache__' not in path.parts:
             archive.write(path, Path('decky-neural-rendering') / path.relative_to(root))
-print(output)
+# Keep the release API subset used by the updater available without API quota.
+metadata = output.with_name('update.json')
+version = json.loads((root / 'package.json').read_text())['version']
+metadata.write_text(json.dumps({
+    'tag_name': f'v{version}', 'draft': False, 'prerelease': False,
+    'assets': [{'name': output.name, 'size': output.stat().st_size,
+                'digest': 'sha256:' + hashlib.sha256(output.read_bytes()).hexdigest()}],
+}, indent=2) + '\n')
+print(output, metadata)
 PY

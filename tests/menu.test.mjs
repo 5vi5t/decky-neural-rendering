@@ -27,6 +27,7 @@ test('QAM: choose a non-Steam EXE, install the selected version, switch back and
       manifest = {engine: args[7] === 'latest' ? fixed : args[7], mode: 'ReShade', layers: false};
       return {message: 'Installed', launch: 'options'};
     },
+    check_update: () => ({version: '0.4.1'}),
     check_engine: () => ({version: fixed, layers: false}),
     update_engine: (...args) => {
       actions.push(args);
@@ -97,5 +98,10 @@ test('QAM: choose a non-Steam EXE, install the selected version, switch back and
   await act(async () => field('Intensity').onChange(.75));
   assert.equal(field(games).disabled, true);
   assert.equal(field('DLSSNR-AMD version').disabled, true);
+  assert.equal(button('Check GitHub for updates').disabled, false);
+  await act(async () => button('Check GitHub for updates').onClick());
+  assert.equal(button('Update plugin · 0.4.1').disabled, true);
+  await act(async () => button('Discard edits').onClick());
+  assert.equal(button('Update plugin · 0.4.1').disabled, false);
   await act(async () => tree.unmount());
 });
