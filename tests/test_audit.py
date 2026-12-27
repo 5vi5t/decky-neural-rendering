@@ -20,6 +20,7 @@ class PowerCut(BaseException):
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     plugin: main.Plugin
+    game: Path
     ini: Path
     setUp = fixtures.PluginTests.setUp
     deploy = fixtures.PluginTests.deploy
@@ -161,6 +162,66 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         receipt = await self.plugin.save_settings('42', {'Intensity': 0.75}, 'migration-edit', status['revision'])
         self.assertEqual(receipt['result']['external']['changes'], diff)
         self.assertEqual(self.ini.read_bytes(), edited.replace(b'NRIntensity = 1', b'NRIntensity = 0.75'))
+
+    async def confirmed_without_snapshot(self):
+        await self.migrate_v1()
+        record = self.plugin._installed('42')
+        self.assertTrue(record['legacyConfirmed'])
+        del record['snapshot']  # 0.9.0 confirmed originals, not individual INI values.
+        self.plugin._save_manifest(record)
+        return record
+
+    async def test_confirmed_090_backfilled_before_first_external_edit(self):
+        old = await self.confirmed_without_snapshot()
+        before = self.snapshot()
+        await main.Plugin()._main()
+        restored = self.plugin._installed('42')
+        self.assertEqual(restored.pop('snapshot')['RenoDX.NRLocalTone'], '1')
+        self.assertEqual(restored, old)
+        self.assertEqual(self.snapshot(), before)
+        edited = self.change_local_tone()
+        plugin = main.Plugin()
+        await plugin._main()
+        status = await plugin.get_status('42')
+        diff = {'RenoDX.NRLocalTone': ['1', '0.4']}
+        self.assertEqual(status['external']['changes'], diff)
+        receipt = await plugin.save_settings('42', {'Intensity': 0.75}, 'upgrade-edit', status['revision'])
+        self.assertEqual(receipt['result']['external']['changes'], diff)
+        self.assertEqual(self.ini.read_bytes(), edited.replace(b'NRIntensity = 1', b'NRIntensity = 0.75'))
+
+    async def test_confirmed_090_already_edited_requires_review(self):
+        old = await self.confirmed_without_snapshot()
+        edited = self.change_local_tone()
+        await self.plugin._main()
+        status = await self.plugin.get_status('42')
+        self.assertEqual(self.plugin._installed('42'), old)
+        self.assertEqual(status['external']['changes']['RenoDX.NRLocalTone'], [None, '0.4'])
+        with self.assertRaisesRegex(ValueError, 'External change'):
+            await self.plugin.save_settings('42', {'Intensity': 0.75})
+        self.assertEqual(self.ini.read_bytes(), edited)
+        merged = self.plugin._save('42', {}, 'game', status['external']['hash'])
+        self.assertIsNone(merged['external'])
+        self.assertEqual(merged['settings']['LocalTone'], '0.4')
+
+    async def test_confirmed_090_unavailable_drive_and_pending_recovery(self):
+        old = await self.confirmed_without_snapshot()
+        moved = self.game.rename(self.game.with_name('offline'))
+        await self.plugin._main()
+        self.assertFalse(self.game.exists())
+        self.assertEqual(self.plugin._installed('42'), old)
+        moved.rename(self.game)
+        journal = self.plugin._data() / 'transaction.json'
+        journal.write_text('incomplete')
+        await self.plugin._main()
+        self.assertTrue((await self.plugin.get_status('42'))['recovery'])
+        self.assertEqual(self.plugin._installed('42'), old)
+        journal.unlink()
+        status = await self.plugin.get_status('42')
+        self.assertEqual(status['revision'], self.plugin._revision('42'))
+        self.assertIn('snapshot', self.plugin._installed('42'))
+        with patch.object(self.plugin, '_save_manifest', side_effect=AssertionError('repeated migration')):
+            await self.plugin._main()
+            await self.plugin.get_status('42')
 
     async def test_legacy_backup_review_does_not_accept_changed_ini(self):
         await self.migrate_v1(change_before_review=True)

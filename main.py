@@ -440,8 +440,7 @@ class Plugin:
             return filesys.recover(self, journal)
 
     async def recover_files(self):
-        async with self._lock:
-            return await asyncio.to_thread(self._recover)
+        return await self._with_manifest_lock(self._recover)
 
     def _accept_legacy(self, appid, token):
         record = self._installed(appid)
@@ -451,24 +450,55 @@ class Plugin:
             raise ValueError('Backups changed. Review them again.')
         for item in record['files']:
             item['original'] = review['states'][item['path']]
-            if item['path'] == INI:
-                # Confirming backups isn't consent to import external settings.
-                # Hash and parse the very same bytes, including any CRLFs.
-                ini = game_path(folder, INI)
-                if ini.is_file():
-                    raw = ini.read_bytes()
-                    if hashlib.sha256(raw).hexdigest() == item['sha256']:
-                        record['snapshot'] = dnr.parse(raw.decode('utf-8'), record['layers'])[0]
-        record.update(format=2, inode=filesys.root_id(folder), legacyConfirmed=True)
+        record.update(format=MANIFEST_VERSION, inode=filesys.root_id(folder), legacyConfirmed=True)
+        self._capture_verified_ini(record)
         self._save_manifest(record)
         return {'message': 'Backup choices saved.'}
+
+    def _capture_verified_ini(self, record):
+        # Backup approval never approves external settings. Parse the exact
+        # bytes we verified, not a second read or a rendering of the profile.
+        ini = game_path(filesys.check_root(record), INI)
+        entry = next((item for item in record['files'] if item['path'] == INI), None)
+        if entry and ini.is_file():
+            raw = ini.read_bytes()
+            if hashlib.sha256(raw).hexdigest() == entry['sha256']:
+                record['snapshot'] = dnr.parse(raw.decode('utf-8'), record['layers'])[0]
+
+    def _backfill_snapshot(self, record):
+        # 0.9.0 wrote confirmed v2 records without the merge baseline. Never
+        # change a journal's pre-image or replace an existing partial merge.
+        if (record and record['format'] == MANIFEST_VERSION and record.get('legacyConfirmed')
+                and 'snapshot' not in record and not (self._data() / 'transaction.json').exists()):
+            self._capture_verified_ini(record)
+            if 'snapshot' in record:
+                self._save_manifest(record)
+
+    def _backfill_installs(self):
+        for path in (self._data() / 'installs').glob('*.json'):
+            try:
+                self._backfill_snapshot(self._read_manifest(path.stem))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                # One unavailable drive or malformed record must not stop startup.
+                # Opening that game retries the check and surfaces any issue.
+                continue
 
     def _version(self) -> str:
         return json.loads((self._root() / "package.json").read_text(encoding="utf-8"))["version"]
 
+    async def _with_manifest_lock(self, action, *args, **kwargs):
+        # Do not release the writer lock while a cancelled caller's thread
+        # can still be completing an atomic manifest update.
+        async def run():
+            async with self._lock:
+                return await asyncio.to_thread(action, *args, **kwargs)
+
+        return await asyncio.shield(run())
+
     async def _main(self) -> None:
         try:
             await self.recover_files()
+            await self._with_manifest_lock(self._backfill_installs)
         except (ValueError, OSError):
             pass  # Keep the journal and block further writes until manual retry.
         last = self._data() / 'engine-job.json'
@@ -675,7 +705,7 @@ class Plugin:
                    if values.get(key) != baseline.get(key)}
         return {'hash': actual, 'changes': changes}
 
-    def _status(self, appid):
+    def _status(self, appid, *, backfill=False):
         start = time.monotonic()
         record = self._read_manifest(appid)
         settings = self._profile(appid)
@@ -686,6 +716,10 @@ class Plugin:
             return result
         result['manifest'] = {k: v for k, v in record.items() if k not in ('files', 'snapshot')}
         try:
+            if backfill and 'snapshot' not in record:
+                self._backfill_snapshot(record)
+                if 'snapshot' in record:
+                    result['revision'] = self._revision(appid)
             folder = filesys.check_root(record)
             result['free'] = shutil.disk_usage(folder).free
             result['exeMissing'] = not Path(record['exe']).is_file() or Path(record['exe']).is_symlink()
@@ -706,8 +740,8 @@ class Plugin:
         return result
 
     async def get_status(self, appid):
-        async with self._lock:
-            return await asyncio.to_thread(self._status, appid)
+        # Retry if the game drive was unavailable at startup.
+        return await self._with_manifest_lock(self._status, appid, backfill=True)
 
     async def runtime_status(self, appid):
         # Do not queue polls behind a lengthy network install. Manifest

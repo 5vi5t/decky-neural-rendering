@@ -6,9 +6,10 @@ Install and tune [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) once,
 
 Experimental · Linux / Proton. Use recent RADV/Mesa and Proton per upstream, Python 3, bash and coreutils. Allow 6 GB of free working space plus game copies and backups. Never use online or with anti-cheat. Back up saves first.
 
-## 0.9.1 · before upgrading
+## 0.9.2 · before upgrading
 
-- When confirming a 0.8.x connection, the plugin now remembers individual INI values only if the file still matches its recorded SHA-256. Later edits to unrelated keys can coexist. If you already migrated with 0.9.0 and see unexpected differences, review the INI before choosing which settings to keep. Backup confirmation does not approve external edits.
+- Already confirmed your backups in 0.9.0? No need to reconnect. At startup, or when you open the game after remounting its drive, the plugin fills in missing comparison values only if the INI still matches its recorded SHA-256. It updates the plugin’s record, not your game files. Later changes to Local Tone in the game won’t block an Intensity adjustment in Decky.
+- The same checksum rule applies when confirming a 0.8.x connection. If the INI already differs and there’s no comparison record, review the differences and choose which settings to keep. Confirming backups does not approve external edits.
 - If the first **Install latest** request times out, leave the panel open or reopen it. The panel resumes tracking an accepted job. If the backend confirms no job was found, you can retry manually. There is no automatic second install.
 
 - **Keep your Decky data and backups.** A 0.8.x connection has no authenticated inventory of originals. Before changing files or disconnecting, open **Connection & files**, check every listed backup and every missing original yourself. Only confirm if the list is correct. If in doubt leave it pending. Replace a missing or damaged backup at its exact path from a trusted source, not a random DLL. New records verify size and SHA-256 before restoring. Older plugins cannot manage v2 records.
