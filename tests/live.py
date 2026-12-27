@@ -33,7 +33,7 @@ async def reader(plugin, game, exe, layers):
         assert p.returncode == 0 and len(after) == 2 and after[0] == after[1]
         assert after[0].endswith(' 0 2 0.60 0.45 0.75 1 1 0.25 0 0 0.40') and initial[0] != after[0]
         if layers:
-            assert after[0].split()[1:3] == ['2', '2']
+            assert after[0].split()[1:3] == [initial[0].split()[1], '2']
     finally:
         if p.poll() is None:
             p.kill()

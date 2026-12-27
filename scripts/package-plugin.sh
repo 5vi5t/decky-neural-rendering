@@ -6,11 +6,14 @@ test -f dist/index.js || { echo 'run pnpm build first' >&2; exit 1; }
 
 mkdir -p release
 version=$(node -p "require('./package.json').version")
+if [[ ${GITHUB_REF_TYPE:-} == tag && $GITHUB_REF_NAME != "v$version" ]]; then
+    echo "Tag does not match package.json" >&2; exit 1
+fi
 python3 - "$root" "release/decky-neural-rendering-v$version.zip" <<'PY'
 from pathlib import Path
 import hashlib, json, sys, zipfile
 root, output = map(Path, sys.argv[1:])
-include = ('dist/index.js', 'engines.json', 'py_modules/dnr.py', 'py_modules/dnr_library.py', 'py_modules/dnr_runtime.py', 'main.py', 'plugin.json', 'package.json', 'README.md', 'LICENSE', 'THIRD_PARTY.md')
+include = ('py_modules/dnr_files.py', 'settings.json', 'dist/index.js', 'engines.json', 'py_modules/dnr.py', 'py_modules/dnr_library.py', 'py_modules/dnr_runtime.py', 'main.py', 'plugin.json', 'package.json', 'README.md', 'LICENSE', 'THIRD_PARTY.md')
 files = []
 for item in include:
     path = root / item

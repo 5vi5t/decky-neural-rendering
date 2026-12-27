@@ -1,5 +1,7 @@
 {
   "0.1.1-alpha-hotfix": {
+    "schema": 1,
+    "min_plugin": "0.9.0",
     "layers": true,
     "proxy_option": false,
     "x86_64": {
@@ -12,6 +14,8 @@
     }
   },
   "0.1.2-alpha-hotfix": {
+    "schema": 1,
+    "min_plugin": "0.9.0",
     "layers": false,
     "proxy_option": true,
     "x86_64": {

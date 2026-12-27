@@ -472,7 +472,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.ini.write_text(self.ini.read_text().replace('NeuralUplift = 1', 'NeuralUplift = off ; external'))
         self.assertEqual((await self.plugin.get_status('42'))['settings']['NeuralUplift'], '0')
         await self.plugin.save_settings('42', {'Intensity': 1.1})
-        self.assertIn('NeuralUplift = 0', self.ini.read_text())
+        self.assertIn('NeuralUplift = off ; external', self.ini.read_text())
         self.assertEqual((await self.plugin.live_status('42'))['state'], 'unchanged')
         self.assertIn('NeuralUplift = 1', (self.second / main.INI).read_text())
 

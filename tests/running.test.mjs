@@ -34,7 +34,7 @@ test('Built QAM: open, manual override, edits, OFF/ON, live feedback and persist
     save_settings: (id, settings) => {
       value = settings.NeuralUplift ?? value;
       saved.push([id, value, settings.Intensity ?? saved.at(-1)?.[2] ?? '1']);
-      return {settings: rpc.get_status(id).settings};
+      return {running:false,result:{settings: rpc.get_status(id).settings}};
     },
     live_status: () => saved.length ? {requested: value, state} : null,
     runtime_status: () => { polls++; return sample; },
@@ -44,12 +44,12 @@ test('Built QAM: open, manual override, edits, OFF/ON, live feedback and persist
   globalThis.window = {
     __DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit: {connect: () => api},
   };
-  globalThis.localStorage = {getItem: k => store.get(k), setItem: (k,v) => store.set(k,v)};
+  globalThis.localStorage = {getItem: k => store.get(k), setItem: (k,v) => store.set(k,v), removeItem:k=>store.delete(k)};
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   globalThis.SP_REACT = React;
   globalThis.SP_JSX = jsx;
   globalThis.DFL = {Router: router, staticClasses: {}, PanelSection: 'section', PanelSectionRow: 'row',
-    ButtonItem: 'button', SliderField: 'slider', ToggleField: 'toggle', DropdownItem: 'dropdown'};
+    TextField: 'search', ButtonItem: 'button', SliderField: 'slider', ToggleField: 'toggle', DropdownItem: 'dropdown'};
   const plugin = (await import('../dist/index.js')).default();
   let tree;
   const mount = () => act(async () => { tree = create(plugin.content); });
@@ -60,6 +60,9 @@ test('Built QAM: open, manual override, edits, OFF/ON, live feedback and persist
   const auto = 'Auto-select running game', nr = 'Neural rendering';
   await mount();
   assert.equal(selected(), '42');
+  const click = name=>act(async()=>tree.root.findAllByType('button').find(n=>n.children.join('')===name).props.onClick());
+  await click('Diagnostics');
+  await click('Connection & files');
   const panel = () => JSON.stringify(tree.toJSON());
   for (const text of ['Game running: Yes · EXE', 'OptiScaler loaded: Yes', 'DLSSNR-AMD initialized: Yes',
     'Neural Rendering active: Yes', 'Runtime model: Silver Aardwold']) assert.ok(panel().includes(text), text);

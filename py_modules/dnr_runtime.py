@@ -115,6 +115,7 @@ def evidence(data, mode, fresh, previous_size=None):
             served.clear()
             pending = None
             disabled = False
+            report_end = 0
             matching = line.startswith('ReShade') == (mode == 'ReShade')
             initialized = active = model = last_frames = None
             continue
@@ -173,21 +174,34 @@ def evidence(data, mode, fresh, previous_size=None):
             active = False
     if not matching:
         return {'reason': 'no-log'}
+    recent = fresh and (report_end == len(data) or previous_size is not None and report_end > previous_size)
+    reason = 'waiting'
     if disabled:
-        active = False
-    if active and not (fresh and (report_end == len(data) or previous_size is not None and report_end > previous_size)):
-        active = None
-    return dict(initialized=initialized, active=active, model=model,
-                reason='report' if active else 'inactive' if active is False else 'waiting')
+        active, reason = False, 'disabled'
+    elif active is not None:
+        if not recent:
+            reason = 'stale-inactive' if not active else 'stale'
+            active = None
+        else:
+            reason = 'report' if active else 'inactive'
+    return dict(initialized=initialized, active=active, model=model, reason=reason,
+                reportOffset=report_end, source='dlssnr-amd.log')
 
 
 class Monitor:
     def __init__(self):
         self.samples = deque(maxlen=12)
+        self.last = None
 
     def inspect(self, record):
         root = Path(record['directory'])
         exe = Path(record['exe'])
+        try:
+            exe.stat()
+        except FileNotFoundError:
+            return {'reason': 'missing-exe' if root.is_dir() else 'missing-drive'}
+        except OSError:
+            return {'reason': 'access'}
         mode = record['mode']
         addon = ('OptiScaler/plugins/dlssnr-amd.asi' if mode == 'OptiScaler' else
                  'dlssnr_amd.addon' + ('32' if record['architecture'] == 'x86' else '64'))
@@ -203,7 +217,10 @@ class Monitor:
         alternatives = []
         if not record.get('appid', '').startswith('shortcut-'):
             alternatives = sorted(unreal_targets(root), key=lambda p: ('-shipping.exe' not in p.name.lower(), str(p)))[:16]
-        matches = list(processes([exe, *alternatives], files))
+        try:
+            matches = list(processes([exe, *alternatives], files))
+        except OSError:
+            return {'reason': 'access'}
         # A UE bootstrapper can stay running while a child renders. Never
         # transfer the parent's DLLs or log evidence to that other process.
         for path, _, _ in matches:
@@ -249,4 +266,12 @@ class Monitor:
             samples.popleft()
         before = samples[0][2] if samples else None
         samples.append((key, now, len(data)))
-        return {**result, **evidence(data, mode, 0 <= now - info.st_mtime < 25, before)}
+        state = evidence(data, mode, 0 <= now - info.st_mtime < 25, before)
+        end = state.pop('reportOffset', 0)
+        # The log has no timestamps. Only a final report has a usable mtime.
+        identity = key, info.st_size - len(data) + end
+        if end and end == len(data):
+            self.last = identity, info.st_mtime
+        if end and self.last and self.last[0] == identity:
+            state['age'] = max(0, int(now - self.last[1]))
+        return {**result, **state}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from contextlib import contextmanager
 import json
 import os
@@ -19,15 +20,15 @@ from typing import Any
 
 import decky
 try:  # Loader adds py_modules to sys.path.
-    import dnr, dnr_library, dnr_runtime
+    import dnr, dnr_library, dnr_runtime, dnr_files as filesys
 except ModuleNotFoundError:  # Source checkout.
-    from py_modules import dnr, dnr_library, dnr_runtime
+    from py_modules import dnr, dnr_library, dnr_runtime, dnr_files as filesys
 
 INI, sha256, verified_copy = dnr.INI, dnr.sha256, dnr.verified_copy
 
 REPOSITORY = "5vi5t/decky-neural-rendering"
 MODEL_NAME = "nvngx_dlssnr.dll"
-MANIFEST_VERSION = 1
+MANIFEST_VERSION = 2
 MODEL_URL = ("https://github.com/RankFTW/rhi-repo/releases/download/"
              "dlssnr-310.9.16-nvidia/nvngx_dlssnr_310.9.16-nvidia.zip")
 ZIP_HASH = "5277355f0578d36f2a25413d8c7ff4c6f9966cea5bad714305f23b20173e09f6"
@@ -163,6 +164,7 @@ def verify_update(path: Path, version: str) -> None:
                 or prefix + "py_modules/dnr.py" not in names or prefix + "engines.json" not in names
                 or prefix + "py_modules/dnr_library.py" not in names
                 or prefix + "py_modules/dnr_runtime.py" not in names
+                or prefix + "settings.json" not in names or prefix + "py_modules/dnr_files.py" not in names
                 or prefix + "dist/index.js" not in names or prefix + "main.py" not in names
                 or archive.testzip() is not None):
             raise ValueError("Incomplete or mismatched plugin update")
@@ -238,6 +240,11 @@ def switch_event(folder, position, requested):
 class Plugin:
     def __init__(self):
         self._lock = asyncio.Lock()
+        self._engine_lock = asyncio.Lock()
+        self._generation_lock = asyncio.Lock()
+        self._tasks = {}
+        self._index = None
+        self._scans = {}
         self._progress = {}
         self._engine_task = None
         self._engine_job = None
@@ -262,10 +269,12 @@ class Plugin:
 
     def _read_manifest(self, appid: str) -> dict[str, Any] | None:
         path = self._manifest_path(appid)
-        if not path.is_file():
+        if not path.exists() and not path.is_symlink():
             return None
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('Unsafe install record')
         value = json.loads(path.read_text(encoding="utf-8"))
-        if value.get("format") != MANIFEST_VERSION or value.get("appid") != appid:
+        if value.get("format") not in (1, MANIFEST_VERSION) or value.get("appid") != appid:
             raise ValueError("Invalid install record; refusing to overwrite it")
         return value
 
@@ -345,7 +354,7 @@ class Plugin:
                  "ffx_fsr3upscaler_x64.dll", "amd_fidelityfx_dx12.dll", "sl.dlss.dll"}
 
         def hint_in(dlls):
-            return next((p.name for p in dlls
+            return next((str(p) for p in dlls
                          if p.name.lower() in hints and p.is_file() and not p.is_symlink()
                          and 'optiscaler' not in (part.lower() for part in p.parts)), '')
 
@@ -405,30 +414,64 @@ class Plugin:
         return game, target
 
     def _remove_files(self, manifest: dict[str, Any]) -> dict[str, Any]:
-        directory = Path(manifest["directory"])
-        backup = Path(manifest["backup"]) if manifest.get("backup") else None
-        removed, preserved, restored = [], [], []
-        for entry in reversed(manifest["files"]):
-            relative = entry["path"]
+        directory = filesys.check_root(manifest)
+        appid = manifest['appid']
+        removed, preserved, restored, plan = [], [], [], []
+        for entry in manifest['files']:
+            relative = entry['path']
             path = game_path(directory, relative)
-            if path.exists() and (not path.is_file() or sha256(path) != entry["sha256"]):
+            backup = filesys.original(manifest, entry, game_path)
+            current = filesys.fingerprint(path)
+            if current and current != entry['sha256']:
                 preserved.append(relative)
                 continue
-            if backup and (backup / relative).is_file():
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with atomic_file(path) as temp:
-                    shutil.copy2(backup / relative, temp)
-                restored.append(relative)
-            elif path.exists():
-                path.unlink()
-                removed.append(relative)
-        return {"message": "Removed managed files.", "removed": removed, "preserved": preserved,
-                "restored": restored}
+            if current or backup:
+                (restored if backup else removed).append(relative)
+                plan.append((path, backup, current, entry['original'].get('sha256')))
+        filesys.commit(self, appid, [directory], plan, None,
+                       lambda: require_closed(appid, manifest['exe']), copy_to, atomic_file)
+        self._switches.pop(appid, None)
+        return {'message': 'Removed managed files.', 'removed': removed, 'preserved': preserved,
+                'restored': restored, 'backup': manifest['backup']}
+
+    def _recover(self):
+        journal = self._data() / 'transaction.json'
+        if journal.exists():
+            return filesys.recover(self, journal)
+
+    async def recover_files(self):
+        async with self._lock:
+            return await asyncio.to_thread(self._recover)
+
+    def _accept_legacy(self, appid, token):
+        record = self._installed(appid)
+        filesys.check_root(record)
+        review = filesys.legacy(record, game_path)
+        if not review or token != review['token']:
+            raise ValueError('Backups changed. Review them again.')
+        for item in record['files']:
+            item['original'] = review['states'][item['path']]
+        record.update(format=2, inode=filesys.root_id(Path(record['directory'])), legacyConfirmed=True)
+        self._save_manifest(record)
+        return {'message': 'Backup choices saved.'}
 
     def _version(self) -> str:
         return json.loads((self._root() / "package.json").read_text(encoding="utf-8"))["version"]
 
     async def _main(self) -> None:
+        try:
+            await self.recover_files()
+        except (ValueError, OSError):
+            pass  # Keep the journal and block further writes until manual retry.
+        last = self._data() / 'engine-job.json'
+        if last.is_file():
+            self._engine_job = json.loads(last.read_text())
+            if self._engine_job['running']:
+                self._engine_job.update(running=False, message='Interrupted. Verify local cache and retry installation.')
+        # Bound receipt storage, retaining recent results across loader restarts.
+        for item in (self._data() / 'receipts').glob('*'):
+            if item.is_file() and item.stat().st_mtime < time.time() - 30 * 86400:
+                item.unlink(missing_ok=True)
         (self._data() / "update.zip").unlink(missing_ok=True)
         for path in self._data().glob("update-*.zip"):
             if re.fullmatch(r"update-[0-9a-f]{64}\.zip", path.name):
@@ -457,12 +500,34 @@ class Plugin:
         async with self._lock:
             return await asyncio.to_thread(self._prepare_update, version)
 
-    async def list_games(self) -> dict[str, Any]:
-        games = await asyncio.to_thread(self._games)
-        managed = {p.stem for p in (self._data() / 'installs').glob('*.json')}
-        for game in games:
-            game['managed'] = game['appid'] in managed
-        return {"games": games}
+    def _library(self, refresh=False):
+        start = time.monotonic()
+        if refresh or not self._index or start - self._index[0] > 20:
+            self._index = (start, self._games())
+            self._scans.clear()
+        games = {g['appid']: dict(g, managed=False) for g in self._index[1]}
+        for path in (self._data() / 'installs').glob('*.json'):
+            appid = path.stem
+            if appid not in games:
+                record = self._installed(appid)
+                games[appid] = dict(appid=appid, name=record['name'], install_dir=record['directory'], outside=True)
+                if appid.startswith('shortcut-'):
+                    games[appid]['account'] = appid.split('-')[1]
+            games[appid]['managed'] = True
+        return {'games': list(games.values()), 'scanMs': round((time.monotonic() - start) * 1000)}
+
+    async def list_games(self, refresh=True) -> dict[str, Any]:
+        return await asyncio.to_thread(self._library, refresh)
+
+    def _display_targets(self, appid):
+        game = next((g for g in self._library()['games'] if g['appid'] == appid), None)
+        if not game:
+            game = next((g for g in self._library(True)['games'] if g['appid'] == appid), None)
+        if not game or game.get('outside'):
+            return []
+        if appid not in self._scans:
+            self._scans[appid] = self._targets(game)
+        return [t for t in self._scans[appid] if Path(t['exe']).is_file()]
 
     async def pick_exe(self, appid: str, path: str):
         async with self._lock:
@@ -473,28 +538,93 @@ class Plugin:
             # still re-checks the exact file, path and PE architecture twice.
             previous = self._picked.get(appid)
             self._picked[appid] = path
+            self._scans.pop(appid, None)
             try:
                 status = await asyncio.to_thread(self._status, appid)
                 if not any(t['exe'] == path for t in status['targets']):
                     raise ValueError('Select the actual Windows game EXE in a writable game folder')
                 return status
             except Exception:
+                self._scans.pop(appid, None)
                 if previous is None:
                     self._picked.pop(appid, None)
                 else:
                     self._picked[appid] = previous
                 raise
 
-    async def remove(self, appid: str) -> dict[str, Any]:
-        async with self._lock:
-            manifest = self._read_manifest(appid)
-            if not manifest:
-                raise ValueError("No managed installation exists for this game")
-            await asyncio.to_thread(require_closed, appid, manifest['exe'])
-            result = await asyncio.to_thread(self._remove_files, manifest)
-            self._manifest_path(appid).unlink()
-            self._switches.pop(appid, None)
-            return result
+    async def remove(self, appid: str, operation='', revision='') -> dict[str, Any]:
+        return await self._write(appid, operation, revision, lambda: self._remove_files(self._installed(appid)))
+
+    def _receipt(self, operation):
+        if not re.fullmatch('[a-zA-Z0-9-]{8,80}', operation):
+            raise ValueError('Invalid operation ID')
+        root = self._data() / 'receipts'
+        root.mkdir(exist_ok=True)
+        return root / operation
+
+    async def operation_status(self, operation, fence=False):
+        path = self._receipt(operation)
+        if operation in self._tasks:
+            return {'running': True}
+        if not path.exists():
+            if not fence:
+                return None
+            # A late RPC with this ID must never run after the UI reconciles.
+            with atomic_file(path) as temp:
+                temp.write_text(json.dumps(dict(running=False, error='Request not received. Review and retry.')))
+        value = json.loads(path.read_text())
+        if value.get('running'):
+            return {'running': False, 'interrupted': True, 'message': 'Interrupted. Review files and Steam options.'}
+        return value
+
+    async def _write(self, appid, operation, revision, action, generation=False):
+        # A disconnected RPC must not release the writer lock while its thread is alive.
+        async def execute():
+            async with self._lock:
+                if (self._data() / 'transaction.json').exists():
+                    raise ValueError('Pending transaction. Recover files first.')
+                if revision and revision != await asyncio.to_thread(self._revision, appid):
+                    raise ValueError('Revision changed. Refresh game and review before retrying.')
+                try:
+                    if generation:
+                        async with self._generation_lock:
+                            return await asyncio.to_thread(action)
+                    return await asyncio.to_thread(action)
+                finally:
+                    if generation:
+                        self._scans.pop(appid, None)
+
+        async def record():
+            try:
+                try:
+                    result = await execute()
+                    receipt = dict(running=False, result=result)
+                except Exception as exc:
+                    receipt = dict(running=False, error=dnr.error_text(exc),
+                                   interrupted=(self._data() / 'transaction.json').exists())
+                with atomic_file(path) as temp:
+                    temp.write_text(json.dumps(receipt))
+                return receipt
+            finally:
+                self._tasks.pop(operation, None)
+
+        if not operation:
+            return await asyncio.shield(execute())
+        path = self._receipt(operation)
+        if operation not in self._tasks:
+            if path.exists():
+                return await self.operation_status(operation)
+            with atomic_file(path) as temp:
+                temp.write_text(json.dumps(dict(running=True, appid=appid)))
+            self._tasks[operation] = asyncio.create_task(record())
+        return await asyncio.shield(self._tasks[operation])
+
+    async def accept_legacy(self, appid, token, operation, revision):
+        return await self._write(appid, operation, revision, lambda: self._accept_legacy(appid, token))
+
+    def _revision(self, appid):
+        record = self._read_manifest(appid)
+        return filesys.digest([record, filesys.fingerprint(self._profile_path(appid))])
 
     def _report(self, stage, percent):
         self._progress = {"stage": stage, "percent": percent}
@@ -508,9 +638,17 @@ class Plugin:
     def _profile_path(self, appid):
         return self._manifest_path(appid).with_suffix('.profile')
 
-    def _profile(self, appid):
+    def _profile_data(self, appid):
         path = self._profile_path(appid)
-        return dnr.profile({}, json.loads(path.read_text()) if path.exists() else {})
+        saved = json.loads(path.read_text()) if path.exists() else {}
+        qualities = saved.pop('_quality', {})
+        # Older profiles allowed .33; migrate to the first selectable step.
+        if .33 <= float(saved.get('ResolutionScale', 1)) < .35:
+            saved['ResolutionScale'] = '0.35'
+        return dnr.profile({}, saved), qualities
+
+    def _profile(self, appid):
+        return self._profile_data(appid)[0]
 
     def _installed(self, appid):
         current = self._read_manifest(appid)
@@ -518,20 +656,46 @@ class Plugin:
             raise ValueError('Connect this game first')
         return current
 
+    def _differences(self, record, text):
+        entry = next(item for item in record['files'] if item['path'] == INI)
+        values, _ = dnr.parse(text, record['layers'])
+        actual = hashlib.sha256(text.encode()).hexdigest()
+        if actual == entry['sha256']:
+            return None
+        baseline = record.get('snapshot', {})
+        changes = {key: [baseline.get(key), values.get(key)] for key in sorted(values.keys() | baseline.keys())
+                   if values.get(key) != baseline.get(key)}
+        return {'hash': actual, 'changes': changes}
+
     def _status(self, appid):
+        start = time.monotonic()
         record = self._read_manifest(appid)
         settings = self._profile(appid)
+        result = dict(installed=bool(record), settings=settings, revision=self._revision(appid),
+                      targets=self._display_targets(appid), recovery=(self._data() / 'transaction.json').exists())
+        result['scanMs'] = round((time.monotonic() - start) * 1000)
         if not record:
-            return {'installed': False, 'targets': self._targets(self._game(appid)), 'settings': settings}
-        folder = Path(record['directory'])
-        missing = [e['path'] for e in record['files'] if not game_path(folder, e['path']).is_file()]
-        ini = game_path(folder, INI)
-        if ini.is_file():
-            switch = dnr.neural_switch(ini.read_text(encoding='utf-8', errors='replace'))
-            if switch is not None:
-                settings['NeuralUplift'] = switch
-        return {'installed': True, 'manifest': {k: v for k, v in record.items() if k != 'files'},
-                'targets': self._targets(self._game(appid)), 'missing': len(missing), 'settings': settings}
+            return result
+        result['manifest'] = {k: v for k, v in record.items() if k not in ('files', 'snapshot')}
+        try:
+            folder = filesys.check_root(record)
+            result['free'] = shutil.disk_usage(folder).free
+            result['exeMissing'] = not Path(record['exe']).is_file() or Path(record['exe']).is_symlink()
+            result['writable'] = os.access(folder, os.R_OK | os.W_OK | os.X_OK)
+            result['missingFiles'] = [e['path'] for e in record['files'] if not game_path(folder, e['path']).is_file()]
+            result['missing'] = len(result['missingFiles'])
+            result['legacy'] = filesys.legacy(record, game_path)
+            ini = game_path(folder, INI)
+            if ini.is_file():
+                text = ini.read_bytes().decode('utf-8')
+                result['external'] = self._differences(record, text)
+                result['bypass'] = dnr.parse(text, record['layers'])[0].get('Inspect.ApplyModel', 'true').lower() in ('0', 'false', 'off', 'no')
+                switch = dnr.neural_switch(text)
+                if switch is not None:
+                    settings['NeuralUplift'] = switch
+        except (OSError, ValueError) as exc:
+            result['issue'] = str(exc)
+        return result
 
     async def get_status(self, appid):
         async with self._lock:
@@ -552,115 +716,165 @@ class Plugin:
             state = await asyncio.to_thread(switch_event, folder, position, requested) if changed else 'unchanged'
             return {'requested': requested, 'state': state}
 
-    def _save(self, appid, changes):
+    def _save(self, appid, changes, decision='', reviewed=''):
         record = self._installed(appid)
-        previous = self._profile(appid)
-        settings = dnr.profile(previous, changes) if changes is not None else dnr.DEFAULTS.copy()
-        if not record['layers'] and changes and str(changes.get('ModelQuality', previous['ModelQuality'])) != previous['ModelQuality']:
-            raise ValueError('This engine has fixed optimized networks')
-        ini = game_path(Path(record['directory']), INI)
+        folder = filesys.check_root(record)
+        previous, qualities = self._profile_data(appid)
+        layers = record['layers']
+        ini = game_path(folder, INI)
         entry = next(item for item in record['files'] if item['path'] == INI)
-        managed = sha256(ini) == entry['sha256']
         before = ini.read_bytes()
-        old_stamp = ini.stat().st_mtime_ns
         text = before.decode('utf-8')
+        old_stamp = ini.stat().st_mtime_ns
         prior = dnr.neural_switch(text)
-        if changes is not None and 'NeuralUplift' not in changes and prior is not None:
-            settings['NeuralUplift'] = prior
+        external = self._differences(record, text)
+        old_values = dnr.parse(text, layers)[0]
+        baseline = record.get('snapshot', {} if external else old_values)
+        if layers and not external:
+            for network in dnr.MODELS[1::2]:
+                qualities.setdefault(network, old_values[network + '.Layers'])
+        if decision:
+            if not external or reviewed != external['hash'] or decision not in ('game', 'profile'):
+                raise ValueError('INI changed. Review the current differences first.')
+            if decision == 'game':
+                settings, imported = dnr.read_settings(old_values, previous, layers)
+                qualities.update(imported)
+                new = text
+            else:
+                settings = previous
+                new = dnr.render(text, settings, layers, qualities=qualities)
+        elif changes is None:
+            if external:
+                raise ValueError('Resolve external INI edits before resetting.')
+            settings, qualities = dnr.DEFAULTS.copy(), {}
+            new = dnr.render(text, settings, layers)
+        else:
+            settings = dnr.profile(previous, changes)
+            if not layers and 'ModelQuality' in changes and settings['ModelQuality'] != previous['ModelQuality']:
+                raise ValueError('This engine has fixed optimized networks')
+            model = settings['Model']
+            if layers and model in dnr.MODELS[1::2]:
+                if 'Model' in changes and 'ModelQuality' not in changes:
+                    settings['ModelQuality'] = qualities.get(model, old_values[model + '.Layers'])
+                if 'ModelQuality' in changes:
+                    qualities[model] = settings['ModelQuality']
+            if 'NeuralUplift' not in changes and prior is not None:
+                settings['NeuralUplift'] = prior
+            conflicts = external['changes'] if external else ()
+            new = dnr.render(text, settings, layers, changes, qualities, conflicts)
         requested = settings['NeuralUplift']
-        new = dnr.render(text, settings, record['layers'])
+        parsed = dnr.parse(new, layers)[0]
+        if not external or decision:
+            entry['sha256'] = hashlib.sha256(new.encode()).hexdigest()
+            record['snapshot'] = parsed
+        else:
+            record['snapshot'] = {**baseline, **{k: v for k, v in parsed.items() if old_values.get(k) != v}}
+        position = log_position(folder)
         path = self._profile_path(appid)
-        with atomic_file(ini) as temp:
-            temp.write_text(new, encoding='utf-8')
-            # Both readers compare Windows FILETIME (100 ns), not contents.
-            if temp.stat().st_mtime_ns // 100 == old_stamp // 100:
-                os.utime(temp, ns=(temp.stat().st_atime_ns, old_stamp + 2_000_000_000))
-            position = log_position(ini.parent)
-        try:
-            if dnr.neural_switch(ini.read_text(encoding='utf-8')) != requested:
-                raise ValueError('Neural rendering INI readback failed')
-            with atomic_file(path) as save:
-                save.write_text(json.dumps(settings))
-            if managed:
-                entry['sha256'] = sha256(ini)
-                self._save_manifest(record)
-        except Exception:
-            with atomic_file(ini) as temp:
-                temp.write_bytes(before)
-            with atomic_file(path) as temp:
-                temp.write_text(json.dumps(previous))
-            raise
-        # A subsequent slider write must not erase a pending ON/OFF acknowledgement.
+        with tempfile.TemporaryDirectory(dir=self._data()) as tmp:
+            config, profile = Path(tmp) / 'config', Path(tmp) / 'profile'
+            config.write_text(new, encoding='utf-8')
+            stored = {**settings, '_quality': qualities}
+            if external and not decision and changes and 'NeuralUplift' not in changes:
+                stored['NeuralUplift'] = previous['NeuralUplift']
+            profile.write_text(json.dumps(stored))
+            if config.stat().st_mtime_ns // 100 == old_stamp // 100:
+                os.utime(config, ns=(config.stat().st_atime_ns, old_stamp + 2_000_000_000))
+            def verify():
+                if dnr.neural_switch(ini.read_text(encoding='utf-8')) != requested:
+                    raise ValueError('Neural rendering INI readback failed')
+            plan = [(path, profile, filesys.fingerprint(path), sha256(profile))]
+            if decision != 'game':
+                plan.insert(0, (ini, config, hashlib.sha256(before).hexdigest(), sha256(config)))
+            elif sha256(ini) != reviewed:
+                raise ValueError('INI changed. Review again.')
+            filesys.commit(self, appid, [folder, path.parent], plan, record, lambda: None,
+                           copy_to, atomic_file, verify)
         last = self._switches.get(appid)
         if prior != requested or not last or last[3] != requested or not last[4]:
             self._switches[appid] = (time.monotonic(), ini.parent, position, requested, prior != requested)
-        return {'settings': settings}
+        return {'settings': settings, 'revision': self._revision(appid), 'external': self._differences(record, new)}
 
-    async def save_settings(self, appid, settings):
+    async def save_settings(self, appid, settings, operation='', revision=''):
         if not settings:
             raise ValueError('No settings')
-        async with self._lock:
-            return await asyncio.to_thread(self._save, appid, settings)
+        return await self._write(appid, operation, revision, lambda: self._save(appid, settings))
 
-    async def reset_profile(self, appid):
-        async with self._lock:
-            return await asyncio.to_thread(self._save, appid, None)
+    async def resolve_ini(self, appid, decision, reviewed, operation, revision):
+        return await self._write(appid, operation, revision, lambda: self._save(appid, {}, decision, reviewed))
+
+    async def reset_profile(self, appid, operation='', revision=''):
+        return await self._write(appid, operation, revision, lambda: self._save(appid, None))
 
     def _deploy(self, game, target, stage, info, replace, old, work):
         appid = game['appid']
         directory = Path(target['directory'])
-        settings = self._profile(appid)
-        text = dnr.render((stage / INI).read_text(), settings, info['layers'])
-        (stage / INI).write_text(text)
-        (stage / 'dlssnr-amd/dlssnr-amd.default.ini').write_text(text)
-        assets = {str(f.relative_to(stage)): f for f in stage.rglob('*') if f.is_file()}
-        source = Path(old['directory']) if old else directory
-        originals = Path(old['backup']) if old else None
+        default_ini = 'dlssnr-amd/dlssnr-amd.default.ini'
+        if replace == 'preview':
+            # Read-only plan: don't stage a second copy of the networks before consent.
+            assets = {rel: game_path(stage, rel) for rel in work}
+            assets.setdefault(default_ini, assets[INI])
+        else:
+            settings, qualities = self._profile_data(appid)
+            text = dnr.render((stage / INI).read_text(), settings, info['layers'], qualities=qualities)
+            (stage / INI).write_text(text)
+            (stage / default_ini).write_text(text)
+            assets = {str(f.relative_to(stage)): f for f in stage.rglob('*') if f.is_file()}
+        source = filesys.check_root(old) if old else directory
         prior = {game_path(source, e['path']): e for e in old['files']} if old else {}
         # Never replace the game's own Vulkan loader (matches upstream install.sh).
         loader = directory / 'vulkan-1.dll'
         if loader not in prior and loader.exists():
             assets.pop('vulkan-1.dll', None)
         incoming = {game_path(directory, rel): rel for rel in assets}
+        self._report('Checking existing files', 83)
+        existing, conflicts, originals = {}, {}, {}
+        for path in sorted(prior.keys() | incoming.keys()):
+            existing[path] = filesys.fingerprint(path)
+            if path in prior:
+                originals[path] = filesys.original(old, prior[path], game_path)
+            elif existing[path]:
+                conflicts[incoming[path]] = existing[path]
+                originals[path] = path
+        key = filesys.digest([appid, target, info, sorted(assets), conflicts, old])
+        if replace == 'preview':
+            return dict(shared=directory.stat().st_dev == self._data().stat().st_dev,
+                        dataFree=shutil.disk_usage(self._data()).free, code='conflict' if conflicts else 'clear', token=key, conflicts=conflicts,
+                        size=sum(p.stat().st_size for p in assets.values()), free=shutil.disk_usage(directory).free,
+                        backupSize=sum(p.stat().st_size for p in originals.values() if p), launch=info['launch'])
+        if isinstance(replace, str) and replace != key:
+            raise ValueError('File plan changed. Review conflicts again.')
+        if conflicts and not replace:
+            raise ValueError('Existing files: enable backup and replace or move them first')
         parent = self._data() / 'backups' / appid
         parent.mkdir(parents=True, exist_ok=True)
-        # Keep each generation's originals separate, especially when both
-        # directories have a pre-existing dxgi.dll or a route is re-added.
         backup = Path(tempfile.mkdtemp(dir=parent))
-        entries = []
+        entries, plan = [], []
         manifest = {**info, 'format': MANIFEST_VERSION, 'appid': appid, 'name': game['name'],
-                    **target, 'files': entries, 'backup': str(backup)}
-        self._report('Checking existing files', 83)
-        plan = []
-        undo = []
+                    **target, 'files': entries, 'backup': str(backup), 'inode': filesys.root_id(directory),
+                    'snapshot': dnr.parse(text, info['layers'])[0]}
         try:
-            # Prepare every conflict/backup before touching either directory.
-            for path in sorted(prior.keys() | incoming.keys()):
+            for path, current in existing.items():
                 entry = prior.get(path)
                 rel = incoming.get(path)
-                original = originals / entry['path'] if entry else None
-                if path.exists():
-                    if not path.is_file():
-                        raise ValueError(f'Cannot replace {path.name}')
-                    if entry and sha256(path) != entry['sha256']:
-                        if entry['path'] not in ('ReShade.ini', 'ReShadePreset.ini', 'OptiScaler.ini'):
-                            raise ValueError(f"Externally edited {entry['path']}; back it up and restore before updating")
-                        if rel:
-                            entries.append(entry)
-                            if original and original.is_file():
-                                copy_to(original, backup / rel)
-                        continue  # preserve host preferences, even when leaving that host
-                    if not entry:
-                        if not replace:
-                            raise ValueError(f'{rel} already exists. Enable backup and replace or move it first.')
-                        original = path
+                original = originals.get(path)
+                edited = entry and current and current != entry['sha256']
+                if edited and entry['path'] not in ('ReShade.ini', 'ReShadePreset.ini', 'OptiScaler.ini'):
+                    raise ValueError(f"Externally edited {entry['path']}; review before updating")
                 if rel:
-                    if original and original.is_file():
+                    meta = entry['original'] if entry else filesys.describe(original, rel)
+                    if original:
+                        if not entry and current != meta['sha256']:
+                            raise ValueError(f'Original changed: {rel}')
                         copy_to(original, backup / rel)
-                    plan.append((path, assets[rel]))
-                    entries.append({'path': rel, 'sha256': sha256(assets[rel])})
-                else:
-                    plan.append((path, original if original and original.is_file() else None))
+                        if filesys.describe(backup / rel, rel) != meta:
+                            raise ValueError(f'Backup verification failed: {rel}')
+                    new = entry['sha256'] if edited else sha256(assets[rel])
+                    entries.append(dict(path=rel, sha256=new, original=meta))
+                    if not edited:
+                        plan.append((path, assets[rel], current, new))
+                elif not edited:
+                    plan.append((path, original, current, entry['original'].get('sha256')))
 
             def guard():
                 if old:
@@ -668,41 +882,11 @@ class Plugin:
                 if not old or old['exe'] != target['exe']:
                     require_closed(appid, target['exe'])
 
-            guard()
-            for i, (path, replacement) in enumerate(plan):
-                self._report('Installing ' + info['mode'], 86 + int(i * 13 / len(plan)))
-                game_path(directory if path in incoming else source, str(path))
-                path.parent.mkdir(parents=True, exist_ok=True)
-                # Same-filesystem renames keep rollback possible even on ENOSPC.
-                saved = None
-                if path.exists():
-                    saved = path.with_name('.dnr-' + uuid.uuid4().hex)
-                    path.replace(saved)
-                undo.append((path, saved))
-                if replacement:
-                    copy_to(replacement, path)
-            guard()
-            self._save_manifest(manifest)  # atomic commit point
+            filesys.commit(self, appid, {source, directory}, plan, manifest, guard, copy_to, atomic_file)
         except Exception:
-            errors = []
-            for path, saved in reversed(undo):
-                try:
-                    if saved:
-                        saved.replace(path)
-                    else:
-                        path.unlink(missing_ok=True)
-                except OSError as exc:
-                    errors.append(str(exc))
-            if errors:
-                raise RuntimeError('Incomplete rollback: ' + '; '.join(errors))
-            shutil.rmtree(backup, ignore_errors=True)
+            if not (self._data() / 'transaction.json').exists() and self._read_manifest(appid) == old:
+                shutil.rmtree(backup, ignore_errors=True)
             raise
-        for _, saved in undo:
-            if saved:
-                try:
-                    saved.unlink()
-                except OSError:
-                    pass  # cleanup cannot invalidate a committed connection
         self._switches.pop(appid, None)
         self._report('Complete', 100)
         return {'message': f"Connected · {info['mode']} · {info['engine']}.", 'launch': info['launch']}
@@ -746,7 +930,8 @@ class Plugin:
     def _engine_status(self):
         cache = self._cache()
         return {'current': cache['version'] if cache else '', 'version': self._version(),
-                'home': decky.DECKY_USER_HOME,
+                'home': decky.DECKY_USER_HOME, 'free': shutil.disk_usage(self._data()).free,
+                'recovery': (self._data() / 'transaction.json').exists(),
                 'engines': sorted(self._catalog(), key=dnr.version_key, reverse=True)}
 
     async def engine_status(self):
@@ -837,14 +1022,38 @@ class Plugin:
             except Exception:
                 shutil.rmtree(dest, ignore_errors=True)
                 raise
-        if old:
-            shutil.rmtree(previous, ignore_errors=True)
+        # Old generations stay pinned until all local copies have completed.
         self._report('Complete', 100)
         return {'current': version, 'message': warning or 'Engine and models ready.'}
 
     async def install_engine(self, version='latest', model_path='', expected=''):
-        async with self._lock:
-            return await asyncio.to_thread(self._install_engine, version, model_path, expected)
+        async with self._engine_lock:
+            result = await asyncio.to_thread(self._install_engine, version, model_path, expected)
+            async with self._generation_lock:
+                await asyncio.to_thread(self._prune)
+            return result
+
+    def _prune(self):
+        cache = self._cache()
+        if cache:
+            for folder in self._data().glob('engine-*'):
+                if (re.fullmatch('engine-[0-9a-f]{32}', folder.name) and not folder.is_symlink()
+                        and folder.name != cache['folder'] and folder.is_dir()):
+                    shutil.rmtree(folder, ignore_errors=True)
+
+    async def verify_cache(self):
+        async with self._generation_lock:
+            return await asyncio.to_thread(self._verify_cache)
+
+    def _verify_cache(self):
+        cache = self._cache()
+        if not cache:
+            raise ValueError('Missing or incomplete cache. Reinstall engine.')
+        for route, entries in cache['routes'].items():
+            for name, entry in entries.items():
+                if sha256(self._data() / cache['folder'] / route / name) != entry['sha256']:
+                    raise ValueError(f'Damaged file: {route}/{name}. Reinstall engine.')
+        return cache['version']
 
     # A QAM panel can disappear while a download is running. Keep the task
     # and its last result in the plugin, independent of the requesting view.
@@ -852,6 +1061,8 @@ class Plugin:
         if self._engine_task is None or self._engine_task.done():
             self._report('Preparing DLSSNR-AMD', 0)
             self._engine_job = {'running': True, 'id': uuid.uuid4().hex}
+            with atomic_file(self._data() / 'engine-job.json') as temp:
+                temp.write_text(json.dumps(self._engine_job))
             self._engine_task = asyncio.create_task(self._run_engine(version, model_path, expected))
         return await self.engine_job()
 
@@ -862,6 +1073,9 @@ class Plugin:
         except Exception as exc:
             stage = self._progress['stage']
             self._engine_job = {**self._engine_job, 'running': False, 'message': f'Install failed · {stage}: {dnr.error_text(exc)}'}
+
+        with atomic_file(self._data() / 'engine-job.json') as temp:
+            temp.write_text(json.dumps(self._engine_job))
 
     async def engine_job(self):
         if self._engine_job and self._engine_job['running']:
@@ -912,10 +1126,12 @@ class Plugin:
             raise ValueError('Launch options changed. Refresh and retry.')
         route = f'{arch}-{mode}'
         template = self._data() / cache['folder'] / route
+        files = cache['routes'][route]
+        if replace == 'preview':
+            return self._deploy(game, target, template, info, replace, old, files)
         with tempfile.TemporaryDirectory(dir=self._data()) as temp:
             work = Path(temp)
             stage = work / 'stage'
-            files = cache['routes'][route]
             for i, (rel, entry) in enumerate(files.items()):
                 self._report('Verifying local files', 5 + int(75 * i / len(files)))
                 src = game_path(template, rel)
@@ -928,6 +1144,12 @@ class Plugin:
                 raise ValueError('Game changed while preparing')
             return self._deploy(game, target, stage, info, replace, old, work)
 
-    async def attach_game(self, appid, exe, mode, backup_replace, version, expected=None):
-        async with self._lock:
-            return await asyncio.to_thread(self._attach, appid, exe, mode, backup_replace is True, version, expected)
+    async def file_plan(self, appid, exe, mode, version):
+        async with self._lock, self._generation_lock:
+            return await asyncio.to_thread(self._attach, appid, exe, mode, 'preview', version)
+
+    async def attach_game(self, appid, exe, mode, backup_replace, version, expected=None, operation='', revision=''):
+        if operation and not re.fullmatch('[a-f0-9]{64}', str(backup_replace)):
+            raise ValueError('Review the file plan first.')
+        return await self._write(appid, operation, revision,
+                                 lambda: self._attach(appid, exe, mode, backup_replace, version, expected), True)

@@ -1,0 +1,19 @@
+{
+  "NeuralUplift": {"start": "1", "key": "NeuralUplift", "en": "Neural rendering", "ru": "Нейрорендеринг"},
+  "Intensity": {"start": "1", "key": "NRIntensity", "en": "Intensity", "ru": "Интенсивность", "range": [0, 2]},
+  "Model": {"start": "CC_SMALL_FP8", "key": "Network.Model", "en": "Model", "ru": "Модель", "options": ["CC_SMALL_FP8", "CC_SMALL_FP8_OPTIMIZED", "CC_SILVER_AARDWOLD", "CC_SILVER_AARDWOLD_OPTIMIZED"]},
+  "ModelQuality": {"start": "0", "key": "Layers", "en": "Model Quality", "ru": "Качество модели", "options": ["0", "1", "2", "3"], "when": {"Model": ["CC_SMALL_FP8_OPTIMIZED", "CC_SILVER_AARDWOLD_OPTIMIZED"], "layers": ["1"]}},
+  "ResolutionScale": {"start": "1", "key": "NRResolutionScale", "en": "Model resolution", "ru": "Масштаб модели", "range": [0.35, 1]},
+  "Style": {"start": "0", "key": "NRStyle", "en": "Style", "ru": "Стиль", "options": ["0", "1", "2"]},
+  "StyleGrading": {"start": "1", "key": "Network.Style Grade", "en": "Style grading", "ru": "Цветокоррекция", "when": {"Style": ["1", "2"]}},
+  "AcceleratedGrading": {"start": "1", "key": "Network.Style Grade Acceleration", "en": "Accelerated grading", "ru": "Ускоренная коррекция", "when": {"Style": ["1", "2"], "StyleGrading": ["1"]}},
+  "LocalTone": {"start": "1", "key": "NRLocalTone", "en": "Local Tone", "ru": "Локальный тон", "range": [0, 2]},
+  "LocalDetail": {"start": "1", "key": "NRLocalStructure", "en": "Local Detail", "ru": "Локальная детализация", "range": [0, 2]},
+  "DetectSkin": {"start": "1", "key": "NRAutoMask", "en": "Detect Skin", "ru": "Определять кожу"},
+  "MatchLocalDetail": {"start": "1", "key": "NRSkinIndependent", "en": "Match Local Detail", "ru": "Как локальная детализация", "inverse": true, "when": {"DetectSkin": ["1"]}},
+  "SkinDetail": {"start": "1", "key": "NRSkinStructure", "en": "Skin Detail", "ru": "Детализация кожи", "range": [0, 1], "when": {"DetectSkin": ["1"], "MatchLocalDetail": ["0"]}},
+  "FixedNoisePattern": {"start": "0", "key": "NRNoiseEveryFrame", "en": "Fixed Noise Pattern", "ru": "Фиксировать рисунок шума", "inverse": true},
+  "InputHistory": {"start": "1", "key": "NRPreHistory", "en": "Input History", "ru": "История входных кадров"},
+  "History16": {"start": "1", "key": "Network.History Precision", "en": "16-bit History", "ru": "16-битная история"},
+  "FrameBlending": {"start": "1", "key": "NRPostHistory", "en": "Frame Blending", "ru": "Смешивание кадров", "range": [0, 1]}
+}

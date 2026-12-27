@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 import json
 import re
 import shutil
@@ -21,13 +22,10 @@ SMALL, SILVER = 'CC_SMALL_FP8', 'CC_SILVER_AARDWOLD'
 MODELS = (SMALL, SMALL + '_OPTIMIZED', SILVER, SILVER + '_OPTIMIZED')
 BASE = {SMALL: '7e966e2639dbec6596aa0bac3b8761137d2c40ca8cb4aca30df7ca10043c6e33',
         SILVER: '2b41c888cf4155b8958c665ba64018ab0bd25c85fc71a2b6db86d0d04d1f7fbd'}
-DEFAULTS = dict(Model=SMALL, ModelQuality='0', Style='0', Intensity='1', LocalTone='1',
-                LocalDetail='1', DetectSkin='1', MatchLocalDetail='1', SkinDetail='1',
-                FixedNoisePattern='0', InputHistory='1', History16='1', FrameBlending='1',
-                StyleGrading='1', AcceleratedGrading='1', NeuralUplift='1', ResolutionScale='1')
-RANGES = dict(Intensity=(0, 2), LocalTone=(0, 2), LocalDetail=(0, 2), SkinDetail=(0, 1),
-              FrameBlending=(0, 1), ResolutionScale=(.33, 1))
-ENUMS = dict(Model=MODELS, ModelQuality=('0', '1', '2', '3'), Style=('0', '1', '2'))
+SCHEMA = json.loads((Path(__file__).resolve().parents[1] / 'settings.json').read_text(encoding='utf-8'))
+DEFAULTS = {k: v['start'] for k, v in SCHEMA.items()}
+RANGES = {k: v['range'] for k, v in SCHEMA.items() if 'range' in v}
+ENUMS = {k: v['options'] for k, v in SCHEMA.items() if 'options' in v}
 
 
 def profile(saved, changes):
@@ -65,54 +63,105 @@ def neural_switch(text):
     return None
 
 
-def render(text, p, layers):
-    # Both routes use the upstream single RenoDX layer. Never change [DlssNr]
-    # or global Enabled keys by accident. Skin linked = -1 as in PengVIn.
-    linked = p['MatchLocalDetail'] == '1'
-    fields = {
-        'Network': {'Model': p['Model'], 'History Precision': '16' if p['History16'] == '1' else '32',
-                    'Style Grade': p['StyleGrading'], 'Style Grade Acceleration': p['AcceleratedGrading']},
-        'RenoDX': {'Enabled': '1', 'NeuralUplift': p['NeuralUplift'], 'NRStyle': p['Style'],
-                   'NRIntensity': p['Intensity'], 'NRLocalTone': p['LocalTone'],
-                   'NRLocalStructure': p['LocalDetail'], 'NRAutoMask': p['DetectSkin'],
-                   'NRSkinIndependent': '0' if linked else '1',
-                   'NRSkinStructure': '-1' if linked else p['SkinDetail'],
-                   'NRNoiseEveryFrame': '0' if p['FixedNoisePattern'] == '1' else '1',
-                   'NRPreHistory': p['InputHistory'], 'NRPostHistory': p['FrameBlending'],
-                   'NRResolutionScale': p['ResolutionScale']}}
-    if layers:
-        fields[MODELS[1]] = {'Layers': '0' if p['ModelQuality'] == '1' else p['ModelQuality']}
-        fields[MODELS[3]] = {'Layers': p['ModelQuality']}
-    pending = {(s.casefold(), k.casefold()): (k, v) for s in fields for k, v in fields[s].items()}
-    lines = text.splitlines(keepends=True)
+def bindings(p, layers, qualities=None):
+    fields = {'RenoDX.Enabled': ('NeuralUplift', '1')}
+    for name, spec in SCHEMA.items():
+        value = p[name]
+        key = spec['key']
+        if name == 'ModelQuality':
+            if layers:
+                for model in MODELS[1::2]:
+                    quality = (qualities or {}).get(model, value)
+                    fields[model + '.Layers'] = (name, '0' if model == MODELS[1] and quality == '1' else quality)
+            continue
+        if spec.get('inverse'):
+            value = '0' if value == '1' else '1'
+        elif name == 'History16':
+            value = '16' if value == '1' else '32'
+        elif name == 'SkinDetail' and p['MatchLocalDetail'] == '1':
+            value = '-1'
+        fields[key if '.' in key else 'RenoDX.' + key] = (name, value)
+    return fields
+
+
+def parse(text, layers):
+    names = {k.casefold(): k for k in (*bindings(DEFAULTS, layers), 'Inspect.ApplyModel')}
     section = ''
-    seen = set()
-    for i, line in enumerate(lines):
-        if line.strip().startswith('['):
-            section = line.strip().strip('[]').casefold()
+    values, positions = {}, {}
+    for i, line in enumerate(text.splitlines(keepends=True)):
+        raw = re.split('[;#]', line, maxsplit=1)[0].strip()
+        if raw.startswith('['):
+            section = raw.strip('[]').strip().casefold()
             if re.fullmatch('layer[0-9]+', section):
                 raise ValueError('Multi-layer INI: switch back to one standard layer first')
-        key, sep, _ = line.partition('=')
-        pair = section, key.strip().casefold()
-        # Compare → Apply NR can discard the result even with NeuralUplift on.
-        # Older templates have no [Inspect]; keep their layout unchanged.
-        if sep and pair == ('inspect', 'applymodel') and p['NeuralUplift'] == '1':
-            lines[i] = 'ApplyModel = true\n'
-        if sep and pair in pending:
-            if pair in seen:
-                raise ValueError(f'Duplicate key: {key}')
-            seen.add(pair)
-            name, value = pending[pair]
-            lines[i] = f'{name} = {value}\n'
-    if seen != pending.keys():
-        raise ValueError(f'Incomplete NR configuration: {sorted(pending.keys() - seen)[0]}')
+        key, sep, value = raw.partition('=')
+        name = names.get(section + '.' + key.strip().casefold())
+        if sep and name:
+            if name in values:
+                raise ValueError(f'Duplicate key: {name}')
+            values[name], positions[name] = value.strip(), i
+    missing = bindings(DEFAULTS, layers).keys() - values.keys()
+    if missing:
+        raise ValueError(f'Incomplete NR configuration: {sorted(missing)[0]}')
+    return values, positions
+
+
+def read_settings(values, previous, layers):
+    changes, qualities = {}, {}
+    for key, (name, _) in bindings(previous, layers).items():
+        if key == 'RenoDX.Enabled':
+            continue
+        value = values[key]
+        if name == 'ModelQuality':
+            if value not in ENUMS[name] or (key.startswith(MODELS[1]) and value == '1'):
+                raise ValueError('Invalid Layers in game INI')
+            qualities[key.split('.')[0]] = value
+            continue
+        if name == 'History16':
+            value = {'16': '1', '32': '0'}.get(value, 'invalid')
+        if name == 'SkinDetail' and value == '-1':
+            continue  # linked; retain the last independent value
+        if name not in RANGES and name not in ENUMS:
+            value = {'true': '1', 'on': '1', 'yes': '1', 'false': '0', 'off': '0', 'no': '0'}.get(value.lower(), value)
+            if SCHEMA[name].get('inverse') and value in ('0', '1'):
+                value = '0' if value == '1' else '1'
+        changes[name] = value
+    if changes['Model'] in qualities:
+        changes['ModelQuality'] = qualities[changes['Model']]
+    return profile(previous, changes), qualities
+
+
+def render(text, p, layers, keys=None, qualities=None, conflicts=()):
+    values, positions = parse(text, layers)
+    lines = text.splitlines(keepends=True)
+    selected = set(DEFAULTS if keys is None else keys)
+    if 'MatchLocalDetail' in selected:
+        selected.add('SkinDetail')
+    fields = bindings(p, layers, qualities)
+    if p['NeuralUplift'] == '1' and 'Inspect.ApplyModel' in values:
+        fields['Inspect.ApplyModel'] = ('NeuralUplift', 'true')
+    for key, (name, value) in fields.items():
+        if name not in selected:
+            continue
+        if keys is not None:
+            if name == 'ModelQuality' and not key.startswith(p['Model'] + '.'):
+                continue
+            if key == 'RenoDX.Enabled' and p[name] != '1':
+                continue
+            if key in conflicts and key != 'Inspect.ApplyModel' and values[key] != value:
+                raise ValueError(f'External change: {key}. Review INI differences first.')
+        i = positions[key]
+        suffix = lines[i].partition('=')[2].lstrip()[len(values[key]):]
+        lines[i] = f"{key.split('.')[-1]} = {value}{suffix}"
     return ''.join(lines)
 
 
 def version_key(version):
     if not re.fullmatch(r'\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?', version):
         raise ValueError('Invalid engine version')
-    return tuple(map(int, version.split('-')[0].split('.')))
+    number, _, suffix = version.partition('-')
+    parts = tuple((0, int(x)) if x.isdigit() else (1, x) for x in re.findall('[a-z]+|[0-9]+', suffix))
+    return tuple(map(int, number.split('.'))), not suffix, parts
 
 
 def https_open(url: str, timeout: int, *, accept="*/*"):
@@ -140,6 +189,36 @@ def error_text(error):
     return str(error).strip()[:500] or type(error).__name__
 
 
+def check_catalog(raw, package):
+    root = Path(__file__).resolve().parents[1]
+    plugin = json.loads((root / 'package.json').read_text())['version']
+    minimum = package.get('min_plugin')
+    if (package.get('schema') != 1 or not isinstance(minimum, str)
+            or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', minimum)
+            or version_key(minimum) > version_key(plugin)):
+        raise ValueError('Incompatible catalog. Update the plugin first.')
+    if raw == (root / 'engines.json').read_bytes():
+        return  # bundled bytes already authenticated with the plugin
+    # GitHub verifies the signing key. Require the maintainer's signed commit
+    # to bind the exact raw bytes, not just a branch or mutable download URL.
+    url = 'https://api.github.com/repos/5vi5t/decky-neural-rendering/commits?sha=main&path=engines.json&per_page=1'
+    with https_open(url, 10, accept='application/vnd.github+json') as response:
+        payload = response.read(131073)
+    if len(payload) > 131072:
+        raise ValueError('Oversized catalog attestation')
+    try:
+        item = json.loads(payload)[0]
+        signature = item['commit']['verification']
+        trailer = 'DNR-Catalog-SHA256: ' + hashlib.sha256(raw).hexdigest()
+        if (item['author']['login'] == '5vi5t' and item['committer']['login'] in ('5vi5t', 'web-flow')
+                and signature['verified'] is True and signature['reason'] == 'valid'
+                and trailer in signature['payload'].splitlines() and signature['signature']):
+            return
+    except (TypeError, KeyError, IndexError, AttributeError):
+        pass
+    raise ValueError('Unverified catalog signature or digest. Using bundled versions only.')
+
+
 def latest_entry(url):
     with https_open(url, 10, accept='application/vnd.github.raw+json') as response:
         raw = response.read(65537)
@@ -154,6 +233,7 @@ def latest_entry(url):
         raise ValueError('Invalid engine options')
     for arch in ('x86_64', 'i686'):
         package_meta(package, arch)
+    check_catalog(raw, package)
     return version, package
 
 

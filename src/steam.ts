@@ -2,10 +2,10 @@
 // Keep the two client integrations here and fail closed on unsupported builds.
 export const launchOption = 'WINEDLLOVERRIDES="dxgi=n,b" %command%';
 
-export type Game = { appid: string; name: string; install_dir: string; managed?: boolean;
+export type Game = { appid: string; name: string; install_dir: string; managed?: boolean; outside?: boolean;
   account?: string; shortcut?: string };
 
-function accountId() {
+export function accountId() {
   try {
     const id = window.App?.GetCurrentUser()?.strSteamID;
     if (id) return String(BigInt.asUintN(32, BigInt(id)));
@@ -82,7 +82,9 @@ export async function configureLaunch(appid: string, installing: boolean, desire
   const fallback = installing ? `Set Steam launch options manually: ${desired}` : "Check your Steam launch options.";
   try {
     // Never overwrite a wrapper's arguments or edit a different Steam account.
-    if (shortcut && (!game?.shortcut || game.account !== accountId())) return fallback;
+    if (shortcut && !game?.shortcut) return installing ? `Set wrapper options manually: ${desired.replace("%command%", "").trim()}` : fallback;
+    if (shortcut && game?.account !== accountId()) return fallback;
+    if (!ownsAccount(key)) return fallback;
     const current = await readOptions(id, shortcut);
     const owned = localStorage.getItem(key);
     let next = desired;
@@ -99,7 +101,7 @@ export async function configureLaunch(appid: string, installing: boolean, desire
       next = args.trim() ? `%command%${args}` : "";
     }
     await writeOptions(id, shortcut, next);
-    if (installing) localStorage.setItem(key, next);
+    if (installing) remember(key, next);
     else localStorage.removeItem(key);
     return installing ? "Steam launch options set." : "Steam launch options restored.";
   } catch {
@@ -124,9 +126,10 @@ export async function reconnect<T>(game: Game, previous: string, desired: string
   const id = Number(appid.split("-").pop());
   const key = `dnr.launch.${appid}`;
   if (shortcut && !game.shortcut) {
-    return {result: await deploy(), launch: `Set wrapper options manually: ${desired}`};
+    return {result: await deploy(), launch: `Set wrapper options manually: ${desired.replace("%command%", "").trim()}`};
   }
   if (shortcut && game.account !== accountId()) throw new Error("Check the active Steam account.");
+  if (!ownsAccount(key)) throw new Error("Check the active Steam account.");
   const current = await readOptions(id, shortcut);
   if (current === desired) return {result: await deploy(), launch: "Steam launch options already set."};
   const owned = localStorage.getItem(key);
@@ -144,9 +147,10 @@ export async function reconnect<T>(game: Game, previous: string, desired: string
   try {
     await writeOptions(id, shortcut, next);
     // Never claim ownership of appended arguments: removal must leave them alone.
-    localStorage.setItem(key, desired);
+    remember(key, desired);
     return {result: await deploy(), launch: "Steam launch options updated."};
   } catch (error) {
+    if (error instanceof Uncertain) throw error;
     try {
       const now = await readOptions(id, shortcut);
       if (now === next) await writeOptions(id, shortcut, current);
@@ -166,4 +170,34 @@ export async function promptUpdate(update: Update) {
   if (!window.DeckyBackend?.call) throw new Error("Use Decky Settings → Install from URL on this Loader version.");
   // Same request and InstallType.UPDATE as Decky Loader frontend/src/plugin.ts.
   await window.DeckyBackend.call("utilities/install_plugin", update.artifact, "Decky Neural Rendering", update.version, update.hash, 2);
+}
+
+// A v0.8 ownership key can still remove its own exact prefix, never a look-alike.
+function ownsAccount(key: string) {
+  if (!localStorage.getItem(key)) return true;
+  const bound = localStorage.getItem(key + ".account");
+  return !bound || bound === accountId();
+}
+function remember(key: string, value: string) {
+  const owner = accountId();
+  if (owner) localStorage.setItem(key + ".account", owner);
+  else localStorage.removeItem(key + ".account");
+  localStorage.setItem(key, value);
+}
+export class Uncertain extends Error {}
+
+export type SteamReceipt = { id: string; install: boolean; launch: string; message: string; account: string };
+const receiptKey = () => `dnr.receipt.${accountId() || "unknown"}`;
+export function lastSteam(): SteamReceipt | undefined {
+  try { return JSON.parse(localStorage.getItem(receiptKey()) || "null") ?? undefined; } catch { return; }
+}
+export function recordSteam(id: string, install: boolean, launch: string, message: string) {
+  const receipt = {id, install, launch, message, account: accountId() || ""};
+  try { localStorage.setItem(receiptKey(), JSON.stringify(receipt)); } catch { /* session only */ }
+  return receipt;
+}
+export async function retrySteam(receipt: SteamReceipt, game?: Game) {
+  if (!receipt.account || receipt.account !== accountId() || (game && game.appid !== receipt.id))
+    throw new Error("Check the active Steam account.");
+  return configureLaunch(receipt.id, receipt.install, receipt.launch, game);
 }

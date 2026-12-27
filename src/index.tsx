@@ -1,60 +1,52 @@
-import { Router, ButtonItem, DropdownItem, PanelSection, PanelSectionRow as Row, SliderField, ToggleField, staticClasses } from "@decky/ui";
-import { callable, definePlugin, FileSelectionType, openFilePicker, toaster, useQuickAccessVisible } from "@decky/api";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  Router,
+  ButtonItem,
+  DropdownItem,
+  PanelSection,
+  PanelSectionRow as Row,
+  TextField,
+  ToggleField,
+  staticClasses,
+} from "@decky/ui";
+import { definePlugin, FileSelectionType, openFilePicker, toaster, useQuickAccessVisible } from "@decky/api";
+import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { FaWandMagicSparkles } from "react-icons/fa6";
-import { reconnect, configureLaunch, promptUpdate, runningGame, runningIds, visibleGames, type Game, type Update } from "./steam";
+import { reconnect, configureLaunch, promptUpdate, runningGame, runningIds, visibleGames, type Game } from "./steam";
+import { Profile, initial, space, stacked, Note, Action, tr, type Settings } from "./profile";
+import { Uncertain, lastSteam, recordSteam, retrySteam } from "./steam";
+import {
+  Job,
+  Engine,
+  Plan,
+  Status,
+  Release,
+  listGames,
+  engineStatus,
+  startEngine,
+  engineJob,
+  Receipt,
+  filePlan,
+  verifyCache,
+  recoverFiles,
+  operationStatus,
+  attachGame,
+  remove,
+  resolveIni,
+  acceptLegacy,
+  pickExe,
+  getStatus,
+  liveStatus,
+  saveSettings,
+  resetProfile,
+  checkUpdate,
+  prepareUpdate,
+  checkEngine,
+  progress,
+  within,
+} from "./rpc";
+import { Session, explanations } from "./session";
 
 const title = "Decky Neural Rendering";
-const models = {
-  CC_SMALL_FP8: "Small FP8", CC_SMALL_FP8_OPTIMIZED: "Small FP8 Optimized",
-  CC_SILVER_AARDWOLD: "Silver Aardwold", CC_SILVER_AARDWOLD_OPTIMIZED: "Silver Aardwold Optimized"
-};
-type Settings = Record<string, string>;
-type Target = { label?: string; exe: string; architecture: string; automatic: string; hint: string };
-type Job = { id: string; running: true; stage: string; percent: number }
-  | { id: string; running: false; current?: string; message: string };
-type Engine = { job?: Job | null; current: string; home: string; version: string; engines: string[] };
-type Status = { targets?: Target[]; settings: Settings; missing?: number;
-  manifest?: { request?: string; exe: string; mode: string; architecture: string; engine: string; layers: boolean; launch: string } };
-type Release = { message?: string; version?: string; layers?: boolean; url?: string };
-type Installed = { message: string; launch: string };
-const listGames = callable<[], {games: Game[]}>("list_games");
-const engineStatus = callable<[], Engine>("engine_status");
-const startEngine = callable<[string, string, string], Job>("start_engine");
-const engineJob = callable<[], Job | null>("engine_job");
-const launchFor = callable<[string, string, string, string], string>("launch_for");
-const attachGame = callable<[string, string, string, boolean, string, string?], Installed>("attach_game");
-const remove = callable<[string], { message: string; preserved: string[] }>("remove");
-const pickExe = callable<[string, string], Status>("pick_exe");
-const getStatus = callable<[string], Status>("get_status");
-type Live = { requested: string; state: "confirmed" | "override" | "no-log" | "unconfirmed" | "unchanged" };
-const liveStatus = callable<[string], Live | null>("live_status");
-const saveSettings = callable<[string, Settings], { settings: Settings }>("save_settings");
-const resetProfile = callable<[string], { settings: Settings }>("reset_profile");
-const checkUpdate = callable<[], Release>("check_update");
-const prepareUpdate = callable<[string], Update>("prepare_update");
-const checkEngine = callable<[], Release>("check_engine");
-const progress = callable<[], { stage?: string; percent: number }>("progress");
-
-// Decky defaults to an inline item with a minimum-width control. Keep help
-// outside Field's child column, including very long paths and launch options.
-const stacked = { layout: "below", childrenContainerWidth: "max" } as const;
-function Note({ children }: { children: ReactNode }) {
-  return <Row><div style={{ width: "100%", minWidth: 0, overflowWrap: "anywhere", fontSize: "14px", padding: "6px 0" }}>
-    {children}
-  </div></Row>;
-}
-
-// Decky's RPC can remain pending across disconnects. Time out each step
-// separately so a late download cannot open an unexpected install prompt.
-async function within<T>(request: Promise<T>, seconds: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout>;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("Timed out. Check your connection and retry.")), seconds * 1000);
-  });
-  try { return await Promise.race([request, deadline]); }
-  finally { clearTimeout(timer!); }
-}
 
 // Steam can close the QAM before delivering a dropdown/picker callback.
 // Keep the draft in this plugin session, not in the disappearing component.
@@ -63,88 +55,60 @@ let draft = { ...defaults, versions: [] as string[], completed: "" };
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return () => {
+    listeners.delete(listener);
+  };
 }
 function changeDraft(changes: Partial<typeof draft>) {
   draft = { ...draft, ...changes };
-  listeners.forEach(listener => listener());
+  listeners.forEach((listener) => listener());
 }
 function reason(e: unknown) {
-  return (e instanceof Error ? e.message || e.name : typeof e === "string" ? e : "").trim() || "No response from Decky.";
+  return (
+    (e instanceof Error ? e.message || e.name : typeof e === "string" ? e : "").trim() || "No response from Decky."
+  );
 }
 
 const autoKey = "dnr.autoSelect";
 function autoDefault() {
-  try { return localStorage.getItem(autoKey) !== "0"; } catch { return true; }
+  try {
+    return localStorage.getItem(autoKey) !== "0";
+  } catch {
+    return true;
+  }
 }
 const useVisible = useQuickAccessVisible ?? (() => true);
 
-type Sample = {
-  game?: boolean; host?: boolean; initialized?: boolean | null; active?: boolean | null;
-  model?: keyof typeof models | null; reason: string; other?: string; candidate?: string;
-};
-const inspectGame = callable<[string], Sample>("runtime_status");
-const explanations: Record<string, string> = {
-  "no-exe": "Steam sees the app, not necessarily this EXE. Check Binaries/Win64/…-Shipping.exe or process permissions.",
-  ambiguous: "Multiple copies of the game. Keep one open to check its session.",
-  "no-host": "Local dxgi.dll not seen. Check the EXE and Proton options below, then restart.",
-  "no-addon": "Proxy loaded; NR plug-in not seen yet. Enter gameplay and check the host menu.",
-  changed: "Loaded file differs from the installed copy. Check for another mod.",
-  "no-log": "No matching session in dlssnr-amd.log. Check logging and resume play.",
-  waiting: "Waiting for a runtime report. Resume gameplay for 15 seconds, then reopen.",
-  inactive: "Last report: off or bypassed. Check the in-game feed and NR switch.",
-  report: "Recent engine report, not a check of the final image.",
-  error: "Runtime check unavailable. Retrying…"
-};
-
-function Session({ appid, installed }: { appid: string; installed?: Status["manifest"] }) {
-  const [sample, setSample] = useState<Sample>();
-  const [steam, setSteam] = useState<boolean>();
-  useEffect(() => {
-    let closed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      let result: Sample | undefined;
-      try { if (installed) result = await within(inspectGame(appid), 5); }
-      catch { result = { reason: "error" }; }
-      if (closed) return;
-      const id = Number(appid.split("-").pop());
-      const running = runningIds(Router).ids.has(id);
-      let known = false;
-      try { known = Array.isArray(Router?.RunningApps); } catch { /* Older Steam */ }
-      setSteam(running || known ? running : undefined);
-      setSample(result);
-      timer = setTimeout(poll, 3000);
-    }
-    void poll();
-    return () => { closed = true; clearTimeout(timer); };
-  }, [appid, installed]);
-  const stopped = steam === false && !sample?.game && sample?.reason === "no-exe";
-  const state = (value?: boolean | null) => value ? "Yes" : value === false || stopped ? "No" : "Unknown";
-  const game = sample?.game ? "Yes · EXE" : steam ? "Yes · Steam" : state(steam);
-  return <Note>
-    <strong>{`Game running: ${game}`}</strong>
-    {installed && <>
-      <br />{`${installed.mode} loaded: ${state(sample?.host)}`}
-      <br />{`DLSSNR-AMD initialized: ${state(sample?.initialized)}`}
-      <br /><strong>{`Neural Rendering active: ${state(sample?.active)}`}</strong>
-      <br />{`Runtime model: ${sample?.model ? models[sample.model] : stopped ? "—" : "Unknown"}`}
-      <br /><small>{sample?.other ? `Different EXE running: ${sample.other}. The connected EXE may be a launcher. Close the game, select that Game executable below and press Apply changes.` :
-        stopped ? "Start the game to check this installation." : !sample ? "Checking session…" :
-        sample.reason === "no-exe" && !steam ? "Game EXE not detected." : explanations[sample.reason]}</small>
-      {sample?.candidate && <><br /><small>{`Also on disk (not confirmed running): ${sample.candidate}`}</small></>}
-    </>}
-  </Note>;
+// A reconnect may already have changed Steam. Wait for a definitive receipt
+// before returning to reconnect(), which rolls back Steam on a known failure.
+let inFlight: { appid: string; id: string } | undefined;
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+function rememberPending(value?: typeof inFlight) {
+  inFlight = value;
+  try {
+    if (value) localStorage.setItem("dnr.pending", JSON.stringify(value));
+    else localStorage.removeItem("dnr.pending");
+  } catch {
+    /* session only */
+  }
 }
+function pending() {
+  try {
+    return inFlight ?? (JSON.parse(localStorage.getItem("dnr.pending") || "null") as typeof inFlight);
+  } catch {
+    return inFlight;
+  }
+}
+const unknown = tr("Result unknown. Reconciling…", "Результат неизвестен. Сверяем…");
 
 function Content() {
   const visible = useVisible();
   const [auto, setAuto] = useState(autoDefault);
   const opened = useRef(false);
   const [live, setLive] = useState("");
-  const [runtime, setRuntime] = useState<Engine>({current: "", home: "", version: "", engines: []});
+  const [runtime, setRuntime] = useState<Engine>({ current: "", home: "", version: "", engines: [] });
   const [games, setGames] = useState<Game[]>([]);
-  const [libraryNote, setLibraryNote] = useState("Reading Steam library…");
+  const [libraryNote, setLibraryNote] = useState(tr("Reading Steam library…", "Сканирование библиотеки Steam…"));
   const [engineNote, setEngineNote] = useState("");
   const [globalAction, setGlobalAction] = useState(true);
   const [appid, setAppid] = useState("");
@@ -152,7 +116,35 @@ function Content() {
   const [mode, setMode] = useState("Auto");
   const { engine, advanced, local, versions } = useSyncExternalStore(subscribe, () => draft);
   const [job, setJob] = useState<Job>();
-  const [replace, setReplace] = useState(false);
+  const [plan, setPlan] = useState<Plan>();
+  const [details, setDetails] = useState(false);
+  const [profile, setProfile] = useState(false);
+  const [files, setFiles] = useState(false);
+  const [service, setService] = useState(false);
+  const [search, setSearch] = useState("");
+  const [confirmation, confirm] = useState("");
+  const [receipt, setReceipt] = useState(lastSteam);
+  const [uncertain, setUncertain] = useState(!!pending());
+  const [resuming] = useState(pending);
+  const [, refreshRunning] = useState(0);
+  useEffect(() => {
+    if (!visible || !appid) return;
+    const timer = setInterval(() => refreshRunning((n) => n + 1), 3000);
+    return () => clearInterval(timer);
+  }, [visible, appid]);
+  const [field, setField] = useState("");
+  const [undo, setUndo] = useState<Settings>();
+  const [presets, setPresets] = useState<Record<string, { name: string; values: Settings }>>({});
+  const [presetName, setPresetName] = useState("");
+  const [recent, setRecent] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("dnr.recent") || "[]");
+    } catch {
+      return [];
+    }
+  });
+  const selection = useRef(0);
+  const revision = useRef("");
   const [status, setStatus] = useState<Status>();
   const [settings, setSettings] = useState<Settings>({});
   const [saving, setSaving] = useState(false);
@@ -162,22 +154,26 @@ function Content() {
   // Start disabled: taking focus and then disabling on mount drops it when a popup closes.
   const [activity, setActivity] = useState("Checking local files…");
   const [updating, setUpdating] = useState(false);
-  const busy = !!(job?.running || activity || updating);
+  const busy = !!(job?.running || activity || updating || uncertain || runtime.recovery);
   const [release, setRelease] = useState<Release>({});
   const [checking, setChecking] = useState(false);
   const [updateMessage, setUpdateMessage] = useState("");
   const [upgrade, setUpgrade] = useState<Release>({});
-  const game = games.find(g => g.appid === appid);
+  const game = games.find((g) => g.appid === appid);
   const targets = status?.targets ?? [];
-  const target = targets.find(t => t.exe === exe);
+  const target = targets.find((t) => t.exe === exe);
   const installed = status?.manifest;
   const blocked = busy || saving;
   const selected = mode === "Auto" ? target?.automatic : mode;
   const incompatible = selected === "OptiScaler" && target?.architecture === "x86";
-  const changed = installed && (installed.exe !== exe || (installed.request ?? installed.mode) !== mode ||
-    selected !== installed.mode || !!status?.missing);
+  const changed =
+    installed &&
+    (installed.exe !== exe ||
+      (installed.request ?? installed.mode) !== mode ||
+      selected !== installed.mode ||
+      !!status?.missing);
   const showConnect = !!runtime.current && !!target && (!installed || changed || installed.engine !== runtime.current);
-  const canAttach = showConnect && !blocked && !incompatible;
+  const canAttach = showConnect && !blocked && !incompatible && !status?.legacy && !status?.issue;
 
   function notify(text: string) {
     setMessage(text);
@@ -185,80 +181,137 @@ function Content() {
   }
   async function run(label: string, action: () => Promise<void>, track = false, global = false) {
     if (busy) return;
-    setActivity(label); setGlobalAction(global);
-    if (global) setEngineNote(""); else setMessage("");
+    const focused = typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null);
+    setActivity(label);
+    setGlobalAction(global);
+    if (global) setEngineNote("");
+    else setMessage("");
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
         const info = await progress();
         if (active && info.stage) setActivity(`${info.percent}% · ${info.stage}`);
-      } catch { /* Older Loader: keep the current activity label. */ }
+      } catch {
+        /* Older Loader: keep the current activity label. */
+      }
       if (active) timer = setTimeout(poll, 600);
     };
     if (track) timer = setTimeout(poll, 350);
-    try { await action(); } catch (e) {
+    try {
+      await action();
+    } catch (e) {
       const error = `${label} ${reason(e)}`;
-      if (global) setEngineNote(error); else notify(error);
+      if (global) setEngineNote(error);
+      else notify(error);
+    } finally {
+      active = false;
+      clearTimeout(timer!);
+      setActivity("");
+      if (focused && typeof requestAnimationFrame !== "undefined")
+        requestAnimationFrame(() => {
+          if (focused.isConnected && document.activeElement === document.body) focused.focus({ preventScroll: true });
+        });
     }
-    finally { active = false; clearTimeout(timer!); setActivity(""); }
   }
   async function checkPlugin() {
     if (checking || busy) return;
     setChecking(true);
     setRelease({});
-    setUpdateMessage("Checking GitHub…");
+    setUpdateMessage(tr("Checking GitHub…", "Проверка GitHub…"));
     try {
       const result = await within(checkUpdate(), 35);
       if (!result.version && !result.message) throw new Error("Empty release information.");
       setRelease(result);
-      setUpdateMessage(result.version ? `Version ${result.version} available. Select Update plugin below.` : result.message!);
+      setUpdateMessage(
+        result.version ? `Version ${result.version} available. Select Update plugin below.` : result.message!,
+      );
     } catch (e) {
       setUpdateMessage(`GitHub check failed: ${e instanceof Error ? e.message : String(e)}`);
-    } finally { setChecking(false); }
+    } finally {
+      setChecking(false);
+    }
   }
   async function updatePlugin() {
     if (blocked || checking || !release.version) return;
     setUpdating(true);
-    setUpdateMessage("Downloading and verifying plugin…");
+    setUpdateMessage(tr("Downloading and verifying plugin…", "Загрузка и проверка плагина…"));
     try {
       const update = await within(prepareUpdate(release.version), 100);
-      setUpdateMessage("Requesting Decky confirmation…");
+      setUpdateMessage(tr("Requesting Decky confirmation…", "Запрос подтверждения в Decky…"));
       await within(promptUpdate(update), 15);
-      setUpdateMessage("Confirm the update in Decky. If cancelled, select Update plugin again.");
+      setUpdateMessage(
+        tr(
+          "Confirm the update in Decky. If cancelled, select Update plugin again.",
+          "Подтвердите обновление в Decky. После отмены можно повторить.",
+        ),
+      );
     } catch (e) {
       setUpdateMessage(`Update failed: ${e instanceof Error ? e.message : String(e)}`);
-    } finally { setUpdating(false); }
+    } finally {
+      setUpdating(false);
+    }
   }
   async function select(id: string) {
-    setAppid(id); setStatus(undefined); setExe(""); setReplace(false);
-    setMode("Auto"); setSettings({}); setProfileNote("");
+    const token = ++selection.current;
+    confirm("");
+    setUndo(undefined);
+    setField("");
+    setPresetName("");
+    try {
+      setPresets(JSON.parse(localStorage.getItem(`dnr.presets.${id}`) || "{}"));
+    } catch {
+      setPresets({});
+    }
+    setAppid(id);
+    setStatus(undefined);
+    setExe("");
+    setPlan(undefined);
+    setMode("Auto");
+    setSettings({});
+    setProfileNote("");
     if (!id) return;
     const next = await within(getStatus(id), 30);
+    if (token !== selection.current) return;
+    revision.current = next.revision;
+    const history = [id, ...recent.filter((item) => item !== id)].slice(0, 8);
+    setRecent(history);
+    try {
+      localStorage.setItem("dnr.recent", JSON.stringify(history));
+    } catch {
+      /* session only */
+    }
     const current = next.manifest;
-    setStatus(next); setSettings(next.settings);
+    setStatus(next);
+    setSettings(next.settings);
     setMode(current?.request ?? current?.mode ?? "Auto");
-    setExe(current?.exe ?? next.targets?.find(t => t.label === "Recommended")?.exe ?? next.targets?.[0]?.exe ?? "");
+    setExe(current?.exe ?? next.targets?.find((t) => t.label === "Recommended")?.exe ?? next.targets?.[0]?.exe ?? "");
   }
   async function refresh() {
-    setLibraryNote("Reading Steam library…");
+    setLibraryNote(tr("Reading Steam library…", "Сканирование библиотеки Steam…"));
     try {
       const result = visibleGames((await within(listGames(), 30)).games);
       setGames(result);
-      setLibraryNote(result.length ? "" : "No games found.");
+      setLibraryNote(result.length ? "" : tr("No games found.", "Игры не найдены."));
       opened.current = false;
       if (appid && (!auto || !runningGame(result, Router))) {
-        await select(result.some(g => g.appid === appid) ? appid : "");
+        await select(result.some((g) => g.appid === appid) ? appid : "");
       }
-    } catch (e) { setLibraryNote(`Library unavailable: ${String(e)}`); }
+    } catch (e) {
+      setLibraryNote(`Library unavailable: ${String(e)}`);
+    }
   }
   function receive(next: Job | null) {
-    if (!next?.id) throw new Error("Installation status unavailable. Reopen the plugin.");
-    if (next.running) { setJob(next); return; }
+    if (!next?.id) throw new Error(tr("Installation status unavailable. Retrying…", "Статус недоступен. Повторяем…"));
+    if (next.running) {
+      setJob({ ...next });
+      return;
+    }
     setJob(undefined);
     if (next.current && draft.completed !== next.id) {
+      setPlan(undefined);
       changeDraft({ ...defaults, completed: next.id });
-      setRuntime(old => ({ ...old, current: next.current! }));
+      setRuntime((old) => ({ ...old, current: next.current! }));
       setUpgrade({});
     }
     setEngineNote(next.message || "Installation ended without a result. Check local files.");
@@ -280,41 +333,136 @@ function Content() {
       }
     }
     void readLocal();
-    return () => { mounted = false; };
+    return () => {
+      mounted = false;
+    };
   }, []);
   useEffect(() => {
-    if (!job?.running) return;
+    if (!job?.running || !visible) return;
     let mounted = true;
     const timer = setTimeout(async () => {
       try {
         const next = await within(engineJob(), 15);
-        if (mounted) receive(next);
+        if (mounted) {
+          if (job.id !== "pending" && next && next.id !== job.id) {
+            const latest = await within(engineStatus(), 15);
+            if (mounted) {
+              setRuntime(latest);
+              receive(latest.job ?? null);
+            }
+          } else receive(next);
+        }
       } catch (e) {
         if (mounted) {
-          setJob(undefined);
-          setEngineNote(`Status lost: ${reason(e)} Installation may still be running. Reopen the plugin.`);
+          setJob({ ...job, stage: `${unknown} ${reason(e)}` });
+          setEngineNote(unknown);
         }
       }
     }, 600);
-    return () => { mounted = false; clearTimeout(timer); };
-  }, [job]);
+    return () => {
+      mounted = false;
+      clearTimeout(timer);
+    };
+  }, [job, visible]);
+  const mountedOnce = useRef(false);
+  useEffect(() => {
+    if (!visible) return;
+    let closed = false;
+    const item = pending();
+    if (item && item.id === resuming?.id) {
+      setUncertain(true);
+      void (async () => {
+        while (!closed) {
+          try {
+            if (inFlight) {
+              await wait(800);
+              continue;
+            }
+            const receipt = await within(operationStatus(item.id, true), 5);
+            if (receipt && !receipt.running) {
+              await select(item.appid);
+              if (closed) return;
+              rememberPending();
+              setUncertain(false);
+              notify(
+                receipt.error ||
+                  tr(
+                    "Check files and Steam options after interruption.",
+                    "Проверьте файлы и параметры Steam после прерывания.",
+                  ),
+              );
+              return;
+            }
+          } catch {
+            /* retry on next poll */
+          }
+          await wait(1500);
+        }
+      })();
+    }
+    if (mountedOnce.current) {
+      const token = selection.current;
+      void within(engineStatus(), 15)
+        .then((value) => {
+          if (closed) return;
+          setRuntime(value);
+          if (value.job) receive(value.job);
+        })
+        .catch(() => setEngineNote(unknown));
+      if (appid && !writes.current.active && !item && !activity) {
+        void within(getStatus(appid), 15)
+          .then((next) => {
+            if (
+              closed ||
+              token !== selection.current ||
+              writes.current.active ||
+              pending() ||
+              revision.current !== status?.revision
+            )
+              return;
+            revision.current = next.revision;
+            setStatus(next);
+            setSettings(next.settings);
+          })
+          .catch((e) => notify(reason(e)));
+      }
+    }
+    mountedOnce.current = true;
+    return () => {
+      closed = true;
+    };
+  }, [visible]);
   function installGlobal(expected = "") {
-    void run("Preparing DLSSNR-AMD…", async () => {
-      receive(await within(startEngine(expected ? "latest" : engine, local, expected), 15));
-    }, false, true);
+    void run(
+      "Preparing DLSSNR-AMD…",
+      async () => {
+        try {
+          receive(await within(startEngine(expected ? "latest" : engine, local, expected), 15));
+        } catch (error) {
+          if (!reason(error).startsWith("Timed out")) throw error;
+          setJob({ id: "pending", running: true, stage: unknown, percent: 0 });
+        }
+      },
+      false,
+      true,
+    );
   }
   async function findEngine() {
     setUpgrade({});
     const next = await within(checkEngine(), 35);
-    setUpgrade(next); setEngineNote(next.message || "Engine check returned no result.");
+    setUpgrade(next);
+    setEngineNote(next.message || "Engine check returned no result.");
   }
   // alwaysRender keeps Content mounted when the QAM closes. Resolve once per
   // opening, not on every render: do not interrupt a save or a pending reconnection.
   useEffect(() => {
-    if (!visible || !auto) { opened.current = false; return; }
+    if (!visible || !auto) {
+      opened.current = false;
+      return;
+    }
     if (opened.current || !games.length || busy) return;
     opened.current = true;
-    if (saving || changed) return;
+    if (saving || changed || pending()) return;
     const id = runningGame(games, Router);
     if (id) void run("Reading running game…", () => select(id));
   }, [visible, auto, games, busy, saving, changed]);
@@ -335,217 +483,948 @@ function Content() {
         if (cancelled || !result || result.requested !== status?.settings.NeuralUplift) return;
         const value = result.requested === "1" ? "ON" : "OFF";
         if (retry && (result.state === "unconfirmed" || result.state === "no-log")) {
-          setLive(`Saved NR ${value}. Waiting for the engine…`);
+          setLive(tr(`Saved NR ${value}. Waiting for the engine…`, `Сохранено NR ${value}. Ждём движок…`));
           timer = setTimeout(() => void check(false), 2300);
           return;
         }
         const notes = {
-          confirmed: `Engine confirmed NR ${value} switch. This does not verify image output.`,
-          override: "In-game override detected. Check NR Control or F6, then switch again.",
-          unchanged: `INI already ${value}. No switch expected. F6 can override this for the session.`,
-          "no-log": "No engine log. Check game EXE and Steam launch options, then restart the game.",
-          unconfirmed: "Switch not confirmed. Resume gameplay for a few seconds, then reopen. Check the game EXE and launch options."
+          confirmed: tr(
+            `Engine confirmed NR ${value} switch. This does not verify image output.`,
+            `Движок подтвердил NR ${value}. Это не проверка изображения.`,
+          ),
+          override: tr(
+            "In-game override detected. Check NR Control or F6, then switch again.",
+            "Состояние изменено в игре. Проверьте NR Control или F6 и переключите ещё раз.",
+          ),
+          unchanged: tr(
+            `INI already ${value}. No switch expected. F6 can override this for the session.`,
+            `В INI уже ${value}. Изменения не ожидается. F6 меняет состояние в сессии.`,
+          ),
+          "no-log": tr(
+            "No engine log. Check game EXE and Steam launch options, then restart the game.",
+            "Нет журнала движка. Проверьте EXE и параметры Steam и перезапустите игру.",
+          ),
+          unconfirmed: tr(
+            "Switch not confirmed. Resume gameplay for a few seconds, then reopen. Check the game EXE and launch options.",
+            "Переключение не подтверждено. Вернитесь в игру на несколько секунд и откройте панель снова. Проверьте EXE и параметры запуска.",
+          ),
         };
         setLive(notes[result.state]);
-      } catch { if (!cancelled) setLive("Cannot check the engine log."); }
+      } catch {
+        if (!cancelled) setLive(tr("Cannot check the engine log.", "Не удалось проверить журнал движка."));
+      }
     };
     void check(true);
-    return () => { cancelled = true; clearTimeout(timer); };
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [visible, appid, status]);
+  async function mutate<T>(send: (id: string, rev: string) => Promise<Receipt<T>>): Promise<T> {
+    if (pending()) throw new Uncertain(unknown);
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    rememberPending({ appid, id });
+    let receipt: Receipt<T> | null = null;
+    try {
+      try {
+        receipt = await within(send(id, revision.current), 15);
+      } catch {
+        /* query by id below */
+      }
+      if (!receipt || receipt.running) {
+        setUncertain(true);
+        while (!receipt || receipt.running) {
+          try {
+            receipt = (await within(operationStatus(id, true), 5)) as Receipt<T> | null;
+          } catch {
+            /* never repeat the write */
+          }
+          if (!receipt || receipt.running) await wait(1200);
+        }
+        // Refresh authoritative revision before processing any queued patch.
+        while (true) {
+          try {
+            const current = await within(getStatus(appid), 15);
+            setStatus(current);
+            setSettings(current.settings);
+            revision.current = current.revision;
+            break;
+          } catch {
+            await wait(1500);
+          }
+        }
+      }
+      if (receipt.interrupted) {
+        setRuntime(await engineStatus().catch(() => ({ ...runtime, recovery: true })));
+        throw new Uncertain(
+          receipt.error || tr("Interrupted. Check files and Steam.", "Операция прервана. Проверьте файлы и Steam."),
+        );
+      }
+      if (receipt.error) throw new Error(receipt.error);
+      if (!receipt.result) throw new Uncertain(unknown);
+      return receipt.result;
+    } finally {
+      rememberPending();
+      setUncertain(false);
+    }
+  }
+  function steamResult(install: boolean, launch: string, text: string) {
+    setReceipt(recordSteam(appid, install, launch, text));
+  }
   async function apply() {
     if (!canAttach) return;
-    if (running()) return notify("Close the game, then try again.");
-    if (installed && game) {
-      const desired = await launchFor(appid, exe, mode, runtime.current);
-      if (running()) return notify("Close the game, then try again.");
-      const { result, launch } = await reconnect(game, installed.launch, desired, async () => {
-        if (running()) throw new Error("Close the game, then try again.");
-        return attachGame(appid, exe, mode, replace, runtime.current, desired);
-      });
-      notify(`${result.message} ${launch}`);
-    } else {
-      const result = await attachGame(appid, exe, mode, replace, runtime.current);
-      notify(`${result.message} ${await configureLaunch(appid, true, result.launch, game)}`);
+    if (running()) return notify(tr("Close the game, then try again.", "Закройте игру и повторите."));
+    const preview = plan ?? (await within(filePlan(appid, exe, mode, runtime.current), 120));
+    if (!plan) {
+      setPlan(preview);
+      return;
     }
+    if (running()) return notify(tr("Close the game, then try again.", "Закройте игру и повторите."));
+    setPlan(undefined);
+    const deploy = () =>
+      mutate((id, rev) =>
+        attachGame(appid, exe, mode, preview.token, runtime.current, installed ? preview.launch : null, id, rev),
+      );
+    if (installed && game) {
+      const { result, launch } = await reconnect(game, installed.launch, preview.launch, async () => {
+        if (running()) throw new Error(tr("Close the game, then try again.", "Закройте игру и повторите."));
+        return deploy();
+      });
+      steamResult(true, result.launch, launch);
+      notify(`${result.message} Steam: ${launch}`);
+    } else {
+      const result = await deploy();
+      steamResult(true, result.launch, unknown);
+      const launch = await configureLaunch(appid, true, result.launch, game);
+      steamResult(true, result.launch, launch);
+      notify(`${result.message} Steam: ${launch}`);
+    }
+    setGames((old) => old.map((g) => (g.appid === appid ? { ...g, managed: true } : g)));
     await select(appid);
   }
   async function chooseExe() {
-    const file = await openFilePicker(FileSelectionType.FILE, game?.install_dir || runtime.home, true, true, undefined, ["exe"]);
-    const next = await pickExe(appid, file.realpath || file.path);
-    setStatus(next); setSettings(next.settings); setExe(file.realpath || file.path);
-    setMessage(""); setReplace(false);
+    const file = await openFilePicker(
+      FileSelectionType.FILE,
+      game?.install_dir || runtime.home,
+      true,
+      true,
+      undefined,
+      ["exe"],
+    );
+    const next = await within(pickExe(appid, file.realpath || file.path), 30);
+    revision.current = next.revision;
+    setStatus(next);
+    setSettings(next.settings);
+    setExe(file.realpath || file.path);
+    setMessage("");
+    setPlan(undefined);
   }
   async function uninstall() {
-    if (running()) return notify("Close the game, then try again.");
-    const result = await remove(appid);
-    const kept = result.preserved.length ? ` Kept ${result.preserved.length} edited file(s).` : "";
-    notify(`${result.message}${kept} ${await configureLaunch(appid, false, undefined, game)}`);
-    await select(appid);
+    if (running()) return notify(tr("Close the game, then try again.", "Закройте игру и повторите."));
+    confirm("");
+    const result = await mutate((id, rev) => remove(appid, id, rev));
+    steamResult(false, "", unknown);
+    const launch = await configureLaunch(appid, false, undefined, game);
+    steamResult(false, "", launch);
+    notify(
+      `${tr("Files removed", "Файлы удалены")}: ${result.removed.join(", ") || "—"}. ${tr("Originals restored", "Оригиналы возвращены")}: ${result.restored.join(", ") || "—"}. ${tr("Kept", "Сохранено")}: ${result.preserved.join(", ") || "—"}. ${result.backup}. Steam: ${launch}`,
+    );
+    setGames((old) =>
+      old.filter((g) => g.appid !== appid || !g.outside).map((g) => (g.appid === appid ? { ...g, managed: false } : g)),
+    );
+    await select(game?.outside ? "" : appid);
   }
   async function reset() {
-    const result = await resetProfile(appid);
-    setStatus(current => current && { ...current, settings: result.settings });
-    setSettings(result.settings); setProfileNote("Profile reset.");
+    confirm("");
+    setUndo(status!.settings);
+    const result = await mutate((id, rev) => resetProfile(appid, id, rev));
+    revision.current = result.revision;
+    setStatus((current) => current && { ...current, ...result });
+    setSettings(result.settings);
+    setProfileNote(tr("Profile reset.", "Профиль сброшен."));
   }
   // Start immediately. While Decky is writing, merge slider bursts into the
   // next patch. Never send an old snapshot of the in-game NR switch.
   async function change(key: string, value: string) {
+    if (uncertain) return;
     const queue = writes.current;
+    setField(key);
+    if (key === "Style" && !queue.active) setUndo(status!.settings);
     queue.pending[key] = value;
-    setSettings(old => {
+    setSettings((old) => {
       const next = { ...old, [key]: value };
       if (next.Model === "CC_SMALL_FP8_OPTIMIZED" && next.ModelQuality === "1") next.ModelQuality = "0";
       return next;
     });
     if (queue.active) return;
     queue.active = true;
-    setSaving(true); setProfileNote("");
+    setSaving(true);
+    setProfileNote("");
     let confirmed = status!.settings;
     try {
       while (Object.keys(queue.pending).length) {
         const patch = queue.pending;
         queue.pending = {};
-        confirmed = (await within(saveSettings(appid, patch), 15)).settings;
+        const result = await mutate((id, rev) => saveSettings(appid, patch, id, rev));
+        revision.current = result.revision;
+        confirmed = result.settings;
+        setStatus(
+          (current) =>
+            current && { ...current, ...result, bypass: patch.NeuralUplift === "1" ? false : current.bypass },
+        );
       }
-      setProfileNote(running() ? "Saved. Resume gameplay for the engine to reload." : "Saved. Applies at launch.");
+      setProfileNote(
+        running()
+          ? tr("Saved. Resume gameplay for the engine to reload.", "Сохранено. Вернитесь в игру для применения.")
+          : tr("Saved. Applies at launch.", "Сохранено. Применится при запуске."),
+      );
     } catch (e) {
       queue.pending = {};
+      try {
+        const next = await within(getStatus(appid), 15);
+        confirmed = next.settings;
+        revision.current = next.revision;
+        setStatus(next);
+      } catch {
+        /* keep last confirmed snapshot */
+      }
       const error = `Save failed: ${reason(e)} Check the profile before continuing.`;
-      setProfileNote(error); notify(error);
+      setProfileNote(error);
+      notify(error);
     } finally {
       queue.active = false;
       setSettings(confirmed);
-      setStatus(current => current && { ...current, settings: confirmed });
+      setStatus((current) => current && { ...current, settings: confirmed });
       setSaving(false);
     }
   }
-  const slider = (key: string, label: string, max = 2, min = 0) =>
-    <Row><SliderField {...stacked} label={label} disabled={busy} value={Number(settings[key])} min={min} max={max} step={0.05}
-      showValue editableValue onChange={value => change(key, String(value))} /></Row>;
-  const toggle = (key: string, label: string) => <Row><ToggleField {...stacked} label={label} disabled={busy}
-    checked={settings[key] === "1"} onChange={on => change(key, on ? "1" : "0")} /></Row>;
-  const choice = (key: string, label: string, options: Settings) =>
-    <Row><DropdownItem {...stacked} label={label} disabled={busy} rgOptions={Object.entries(options).map(([data, label]) => ({label, data}))}
-      selectedOption={settings[key]} onChange={({data}) => change(key, data)} /></Row>;
+  async function recall(values: Settings) {
+    const patch = Object.fromEntries(
+      Object.entries(values).filter(
+        ([k, v]) => k in initial && v !== settings[k] && (k !== "ModelQuality" || installed?.layers),
+      ),
+    );
+    if (Object.keys(patch).length) await mutate((id, rev) => saveSettings(appid, patch, id, rev));
+    await select(appid);
+  }
   const gameMessage = (!globalAction && activity) || message;
   const engineMessage = job?.running ? `${job.percent}% · ${job.stage}` : (globalAction && activity) || engineNote;
-  const installButton = <Row><ButtonItem {...stacked} disabled={busy}
-    onClick={() => installGlobal()}>{engine === "latest" ? "Install latest" : `Install ${engine}`}</ButtonItem></Row>;
-  const connect = <>
-    <Note>Offline only. Never use with anti-cheat.</Note>
-    {gameMessage && <Note>{gameMessage}</Note>}
-    <Row><ButtonItem {...stacked} disabled={!canAttach} onClick={() => void run("Connecting…", apply, true)}>
-      {changed ? "Apply changes" : installed ? `Apply ${runtime.current} to game` : "Connect to game"}
-    </ButtonItem></Row>
-  </>;
-  return <>
-    <PanelSection title="DLSSNR-AMD">
-      <Note><strong>AMD RDNA 4 only (Radeon RX 9000)</strong><br />Steam Machine (RDNA 3) and Steam Deck (RDNA 2) are not supported.</Note>
-      {runtime.current && <Note>{`${runtime.current} · models installed`}</Note>}
-      {!advanced && engineMessage && <Note>{engineMessage}</Note>}
-      {!runtime.current && !advanced && installButton}
-      <Row><ButtonItem {...stacked} disabled={busy} onClick={() => void run("Checking engine…", findEngine, false, true)}>
-        Check for engine updates
-      </ButtonItem></Row>
-      {runtime.current && upgrade.version && <Row><ButtonItem {...stacked} disabled={busy}
-        onClick={() => installGlobal(upgrade.version)}>Update engine · {upgrade.version}</ButtonItem></Row>}
-      <Row><ButtonItem {...stacked} disabled={busy} onClick={() => {
-        changeDraft({ ...defaults, advanced: !advanced });
-      }}>{advanced ? "Hide advanced" : "Advanced · choose version"}</ButtonItem></Row>
-      {advanced && <>
-        <Row><DropdownItem {...stacked} label="DLSSNR-AMD version" disabled={busy} selectedOption={engine}
-          rgOptions={[{label: "Latest tested", data: "latest"}, ...versions.map(data => ({label: data, data}))]}
-          onChange={({data}) => changeDraft({ advanced: true, engine: data })} /></Row>
-        {engineMessage && <Note>{engineMessage}</Note>}
-        {installButton}
-        {local && <Note>{local}</Note>}
-        <Row><ButtonItem {...stacked} disabled={busy} onClick={() => void run("Choosing model…", async () => {
-          if (local) changeDraft({ local: "" });
-          else {
-            const file = await openFilePicker(FileSelectionType.FILE, runtime.home, true, true, undefined, ["dll", "zip"]);
-            changeDraft({ advanced: true, local: file.realpath || file.path });
-          }
-        }, false, true)}>{local ? "Use model download" : "Use local DLL or ZIP"}</ButtonItem></Row>
-      </>}
-    </PanelSection>
-    <PanelSection title="Game">
-      <Row><ToggleField {...stacked} label="Auto-select running game" disabled={blocked} checked={auto}
-        onChange={on => {
-          setAuto(on);
-          try { localStorage.setItem(autoKey, on ? "1" : "0"); }
-          catch { notify("Auto-select changed for this session only."); }
-        }} /></Row>
+  const maintenance = service || !runtime.current || !games.length;
+  const profileProps = {
+    settings,
+    layers: !!installed?.layers,
+    disabled: busy || !!status?.issue || !!status?.missingFiles?.includes("dlssnr-amd.ini"),
+    change,
+    note: saving ? tr("Saving…", "Сохранение…") : profileNote,
+    field,
+  };
+  const active = runningIds(Router).ids;
+  const rank = (g: Game) =>
+    active.has(Number(g.appid.split("-").pop()))
+      ? -2
+      : g.managed
+        ? -1
+        : recent.includes(g.appid)
+          ? recent.indexOf(g.appid)
+          : 99;
+  const choices = games
+    .filter((g) => g.appid === appid || g.name.toLowerCase().includes(search.toLowerCase()))
+    .sort((a, b) => rank(a) - rank(b));
+  const selectGame = (
+    <>
+      {!!games.length && (
+        <Row>
+          <DropdownItem
+            {...stacked}
+            label={tr("Steam & non-Steam games", "Игры Steam и сторонние")}
+            disabled={blocked}
+            rgOptions={[
+              { label: tr("Choose game", "Выбрать игру"), data: "" },
+              ...choices.map((g) => ({
+                data: g.appid,
+                label:
+                  (g.outside
+                    ? tr("Outside library · ", "Вне библиотеки · ")
+                    : rank(g) === -2
+                      ? "▶ "
+                      : g.managed
+                        ? "✓ "
+                        : "") +
+                  (g.account
+                    ? `Non-Steam · ${g.name} · ${g.account} · ${g.shortcut || g.install_dir || g.appid}`
+                    : g.name),
+              })),
+            ]}
+            selectedOption={appid}
+            onChange={({ data }) => void run("Scanning game…", () => select(data))}
+          />
+        </Row>
+      )}
       {libraryNote && <Note>{libraryNote}</Note>}
-      {!!games.length && <Row><DropdownItem {...stacked} label="Steam & non-Steam games" disabled={blocked}
-        rgOptions={[{label: "Choose game", data: ""}, ...games.map(g => ({ label: g.account ? `Non-Steam · ${g.name}` : g.name, data: g.appid }))]}
-        selectedOption={appid} onChange={({data}) => void run("Scanning game…", () => select(data))} /></Row>}
-      <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Refreshing…", refresh)}>Refresh library</ButtonItem></Row>
-      {visible && game && status && <Session key={`${appid}:${installed?.exe}:${installed?.mode}:${installed?.engine}`} appid={appid} installed={installed} />}
-      {game && status && <>
-        {game.account && <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Choosing EXE…", chooseExe)}>Choose game EXE</ButtonItem></Row>}
-        {!!targets.length ? <Row><DropdownItem {...stacked} label="Game executable" disabled={blocked} selectedOption={exe}
-          rgOptions={targets.map(t => {
-            const path = game.install_dir && t.exe.startsWith(game.install_dir + "/") ? t.exe.slice(game.install_dir.length + 1) : t.exe;
-            return { label: `${t.label ? t.label + " · " : ""}${path} · ${t.architecture}`, data: t.exe };
-          })}
-          onChange={({data}) => { setExe(data); setReplace(false); }} /></Row> :
-          <Note>No compatible Windows executable found.</Note>}
-        {targets.length > 0 && !target && <Note>Connected EXE missing. Select a replacement.</Note>}
-        {target && <>
-          <Note>{target.exe}</Note>
-          <Row><DropdownItem {...stacked} label="Integration" disabled={blocked} selectedOption={mode}
-            rgOptions={["Auto", "OptiScaler", "ReShade"].map(data => ({ label: data, data }))}
-            onChange={({data}) => { setMode(data); setReplace(false); }} /></Row>
-          {mode === "Auto" && <Note>Auto → {selected}</Note>}
-          {incompatible && <Note>OptiScaler needs x64. Choose Auto or ReShade.</Note>}
-          {showConnect && (advanced || replace || /backup and replace/i.test(message)) &&
-            <Row><ToggleField {...stacked} label="Back up & replace conflicts" disabled={blocked} checked={replace} onChange={setReplace} /></Row>}
-          {changed && <Note>Close the game to reconnect using local {runtime.current || "engine"} files. Your profile stays with this game.</Note>}
-          {showConnect ? connect : !runtime.current && <Note>Install DLSSNR-AMD above first.</Note>}
-        </>}
-      </>}
-      {installed && <>
-        <Note>Connected: {installed.mode} · {installed.engine}</Note>
-        {installed.exe !== exe && <Note>{installed.exe}</Note>}
-        <Note>Expected Proton options: {installed.launch}<br />DXGI loads the host only. {installed.mode === "OptiScaler" ? "Enable DLSS, FSR or XeSS in-game." : "Use DirectX 10–12 and check Home → Add-ons."}</Note>
-        {!!status?.missing && <Note>Missing files: {status.missing}. Apply changes to repair.</Note>}
-        <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Checking launch options…", async () => notify(await configureLaunch(appid, true, installed.launch, game)))}>Configure Steam launch</ButtonItem></Row>
-        <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Restoring…", uninstall)}>Remove from this game</ButtonItem></Row>
-      </>}
-      {!showConnect && gameMessage && <Note>{gameMessage}</Note>}
-    </PanelSection>
-    {installed && <>
-      <PanelSection title="Game profile">
-        <Note>{installed.mode === "OptiScaler" ? "Enable an in-game upscaler. End: NR Control." : "Home: ReShade Add-ons."} Changes save automatically. Resume gameplay for a few seconds. ON enables Compare → Apply NR.</Note>
-        {toggle("NeuralUplift", "Neural rendering")}
-        {choice("Model", "Model", models)}
-        {installed.layers && settings.Model.endsWith("_OPTIMIZED") ? choice("ModelQuality", "Model Quality",
-          settings.Model.startsWith("CC_SMALL") ? {0:"Quality", 2:"Performance", 3:"Ultra Performance"} :
-          {0:"Quality", 1:"Balanced", 2:"Performance", 3:"Ultra Performance"}) :
-          <Note>{installed.layers ? "Choose Optimized to adjust Model Quality." : "Model Quality is fixed by this engine."}</Note>}
-        {slider("ResolutionScale", "Model resolution", 1, .35)}
-        {choice("Style", "Style", {0:"Standard", 1:"Natural", 2:"Cinematic"})}
-        {settings.Style !== "0" && toggle("StyleGrading", "Style grading")}
-        {settings.Style !== "0" && settings.StyleGrading === "1" && toggle("AcceleratedGrading", "Accelerated grading")}
-        {slider("Intensity", "Intensity")}{slider("LocalTone", "Local Tone")}{slider("LocalDetail", "Local Detail")}
-        {toggle("DetectSkin", "Detect Skin")}
-        {settings.DetectSkin === "1" && toggle("MatchLocalDetail", "Match Local Detail")}
-        {settings.DetectSkin === "1" && settings.MatchLocalDetail === "0" && slider("SkinDetail", "Skin Detail", 1)}
-        {toggle("FixedNoisePattern", "Fixed Noise Pattern")}{toggle("InputHistory", "Input History")}
-        {toggle("History16", "16-bit History")}{slider("FrameBlending", "Frame Blending", 1)}
-        {saving ? <Note>Saving…</Note> : profileNote && <Note>{profileNote}</Note>}
-        {!saving && live && <Note>{live}</Note>}
-        {settings.NeuralUplift === "1" && Number(settings.Intensity) === 0 && <Note>Intensity is zero. Raise it to see the effect.</Note>}
-        <Row><ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Resetting…", reset)}>Reset profile</ButtonItem></Row>
+      {game && !running() && !!active.size && (
+        <Note>{tr("Editing a different game than the one running.", "Вы редактируете не запущенную игру.")}</Note>
+      )}
+      {game?.outside && (
+        <Note>
+          {tr(
+            "Outside Steam library. Check the drive, then refresh.",
+            "Нет в библиотеке Steam. Проверьте диск и обновите список.",
+          )}
+        </Note>
+      )}
+    </>
+  );
+  const library = (
+    <>
+      <Row>
+        <ToggleField
+          {...stacked}
+          label={tr("Auto-select running game", "Автовыбор запущенной игры")}
+          disabled={blocked}
+          checked={auto}
+          onChange={(on) => {
+            setAuto(on);
+            try {
+              localStorage.setItem(autoKey, on ? "1" : "0");
+            } catch {
+              notify("Session only.");
+            }
+          }}
+        />
+      </Row>
+      {games.length > 1 && (
+        <Row>
+          <TextField
+            label={tr("Search games", "Поиск игр")}
+            value={search}
+            onChange={(e) => setSearch(e.currentTarget.value)}
+          />
+        </Row>
+      )}
+      <Action disabled={blocked} click={() => void run("Refreshing…", refresh)}>
+        {tr("Refresh library", "Обновить библиотеку")}
+      </Action>
+    </>
+  );
+  const installButton = (
+    <Action disabled={busy} click={() => installGlobal()}>
+      {engine === "latest" ? tr("Install latest", "Установить последнюю") : `${tr("Install", "Установить")} ${engine}`}
+    </Action>
+  );
+  const connect = (
+    <>
+      <Note>
+        {tr(
+          "Offline only. Never use with anti-cheat. Back up saves first.",
+          "Только офлайн, без античита. Сначала скопируйте сохранения.",
+        )}
+      </Note>
+      {plan && (
+        <Note>
+          {tr("Game copy / free", "Копия игры / свободно")}: {space(plan.size)} / {space(plan.free)} ·{" "}
+          {tr("Backup / free", "Копии / свободно")}: {space(plan.backupSize)} / {space(plan.dataFree)}
+          <br />
+          {tr("Staging + copies needed", "Для подготовки и копий нужно")}: Decky{" "}
+          {space(plan.size + plan.backupSize + (plan.shared ? plan.size : 0))} ·{" "}
+          {plan.shared ? tr("shared volume", "общий том") : `Game ${space(plan.size)}`}
+          <br />
+          {plan.launch}
+          {plan.code === "conflict" && (
+            <>
+              <br />
+              {tr("Back up and replace:", "Создать копию и заменить:")}
+              {Object.entries(plan.conflicts).map(([name, hash]) => (
+                <div key={name} style={{ overflowWrap: "anywhere" }}>
+                  {name} · {hash}
+                </div>
+              ))}
+            </>
+          )}
+        </Note>
+      )}
+      {running() ? (
+        <Note>{tr("Close the game, then try again.", "Закройте игру и повторите.")}</Note>
+      ) : (
+        <Action disabled={!canAttach} click={() => void run("Connecting…", apply, true)}>
+          {!plan
+            ? tr("Review files", "Проверить файлы")
+            : plan.code === "conflict"
+              ? tr("Confirm backup and replace", "Подтвердить замену с копией")
+              : changed
+                ? tr("Apply changes", "Применить изменения")
+                : installed
+                  ? tr(`Apply ${runtime.current} to game`, `Применить ${runtime.current}`)
+                  : tr("Connect to game", "Подключить игру")}
+        </Action>
+      )}
+      {plan && (
+        <Action disabled={blocked} click={() => setPlan(undefined)}>
+          {tr("Cancel", "Отмена")}
+        </Action>
+      )}
+    </>
+  );
+  const recovery = runtime.recovery || status?.recovery;
+  const tools = (
+    <>
+      {maintenance && (
+        <>
+          <PanelSection title="DLSSNR-AMD">
+            <Note>
+              <strong>AMD RDNA 4 only (Radeon RX 9000)</strong>
+              <br />
+              Steam Machine (RDNA 3) and Steam Deck (RDNA 2) are not supported.
+            </Note>
+            <Note>
+              {tr(
+                "Engine ≠ plugin ≠ game copy. Startup checks sizes only. Allow 6 GB working space. Install only if entitled.",
+                "Движок ≠ плагин ≠ копия игры. При старте проверяется размер. Требуется 6 ГБ. Устанавливайте только при наличии прав.",
+              )}
+            </Note>
+            <Note>
+              Decky: {space(runtime.free)} · GitLab x64 + x86 ·{" "}
+              {engine.startsWith("0.1.1")
+                ? "~382 MB"
+                : engine === "latest"
+                  ? tr("size varies", "размер зависит от версии")
+                  : "~232 MB"}{" "}
+              + {local || "RankFTW · 310.9.16 · ~185 MB"}
+            </Note>
+            {runtime.current && (
+              <Action
+                disabled={busy}
+                click={() =>
+                  void run(
+                    "SHA-256…",
+                    async () => setEngineNote(`SHA-256 OK · ${await within(verifyCache(), 120)}`),
+                    false,
+                    true,
+                  )
+                }
+              >
+                {tr("Verify all cache files", "Проверить все файлы кеша")}
+              </Action>
+            )}
+            {runtime.current && <Note>{`${runtime.current} · models installed`}</Note>}
+            {!advanced && engineMessage && <Note>{engineMessage}</Note>}
+            {!runtime.current && !advanced && installButton}
+            <Row>
+              <ButtonItem
+                {...stacked}
+                disabled={busy}
+                onClick={() => void run("Checking engine…", findEngine, false, true)}
+              >
+                {tr("Check for engine updates", "Проверить обновления движка")}
+              </ButtonItem>
+            </Row>
+            {runtime.current && upgrade.version && (
+              <Row>
+                <ButtonItem {...stacked} disabled={busy} onClick={() => installGlobal(upgrade.version)}>
+                  {tr("Update engine ·", "Обновить движок ·")} {upgrade.version}
+                </ButtonItem>
+              </Row>
+            )}
+            <Row>
+              <ButtonItem
+                {...stacked}
+                disabled={busy}
+                onClick={() => {
+                  changeDraft({ advanced: !advanced });
+                }}
+              >
+                {advanced
+                  ? tr("Hide advanced", "Скрыть дополнительные настройки")
+                  : tr("Advanced · choose version", "Дополнительно · выбор версии")}
+              </ButtonItem>
+            </Row>
+            {advanced && (
+              <>
+                <Row>
+                  <DropdownItem
+                    {...stacked}
+                    label={tr("DLSSNR-AMD version", "Версия DLSSNR-AMD")}
+                    disabled={busy}
+                    selectedOption={engine}
+                    rgOptions={[
+                      { label: tr("Latest tested", "Последняя проверенная"), data: "latest" },
+                      ...versions.map((data) => ({ label: data, data })),
+                    ]}
+                    onChange={({ data }) => changeDraft({ advanced: true, engine: data })}
+                  />
+                </Row>
+                {engineMessage && <Note>{engineMessage}</Note>}
+                <Note>
+                  {tr(
+                    "Model source · hiding Advanced keeps your choices.",
+                    "Источник модели · скрытие настроек сохраняет выбор.",
+                  )}
+                </Note>
+                {installButton}
+                {local && <Note>{local}</Note>}
+                <Row>
+                  <ButtonItem
+                    {...stacked}
+                    disabled={busy}
+                    onClick={() =>
+                      void run(
+                        "Choosing model…",
+                        async () => {
+                          if (local) changeDraft({ local: "" });
+                          else {
+                            const file = await openFilePicker(
+                              FileSelectionType.FILE,
+                              runtime.home,
+                              true,
+                              true,
+                              undefined,
+                              ["dll", "zip"],
+                            );
+                            changeDraft({ advanced: true, local: file.realpath || file.path });
+                          }
+                        },
+                        false,
+                        true,
+                      )
+                    }
+                  >
+                    {local
+                      ? tr("Use model download", "Использовать загрузку модели")
+                      : tr("Use local DLL or ZIP", "Выбрать локальную DLL или ZIP")}
+                  </ButtonItem>
+                </Row>
+              </>
+            )}
+          </PanelSection>
+          <PanelSection title={`${tr("Plugin updates", "Обновление плагина")} · ${runtime.version}`}>
+            <Note>
+              {updateMessage ||
+                tr(
+                  "Check for a newer plugin version. Game files stay unchanged.",
+                  "Проверьте версию плагина. Файлы игр не изменятся.",
+                )}
+            </Note>
+            <Row>
+              <ButtonItem {...stacked} disabled={checking || busy} onClick={checkPlugin}>
+                {tr("Check GitHub for updates", "Проверить обновления на GitHub")}
+              </ButtonItem>
+            </Row>
+            {release.version && (
+              <Row>
+                <ButtonItem
+                  {...stacked}
+                  disabled={blocked}
+                  label={tr("Confirm in Decky", "Подтвердите в Decky")}
+                  onClick={updatePlugin}
+                >
+                  {tr("Update plugin ·", "Обновить плагин ·")} {release.version}
+                </ButtonItem>
+              </Row>
+            )}
+            {release.version && (
+              <Note>{`https://github.com/5vi5t/decky-neural-rendering/releases/tag/v${release.version}`}</Note>
+            )}
+          </PanelSection>
+        </>
+      )}
+    </>
+  );
+  return (
+    <>
+      {!runtime.current && tools}
+      <PanelSection title={tr("Game", "Игра")}>
+        {selectGame}
+        {uncertain && <Note>{unknown}</Note>}
+        {recovery && (
+          <Action
+            click={() =>
+              void recoverFiles()
+                .then(async () => {
+                  setRuntime(await engineStatus());
+                  await select(appid);
+                })
+                .catch((e) => notify(reason(e)))
+            }
+          >
+            {tr("Retry interrupted file recovery", "Повторить восстановление файлов")}
+          </Action>
+        )}
+        {gameMessage && <Note>{gameMessage}</Note>}
+        {installed && (
+          <Note>
+            {installed.exe} · {installed.mode} · {installed.engine}
+          </Note>
+        )}
+        {status?.writable === false && (
+          <Note>{tr("Game folder is read-only.", "Папка игры недоступна для записи.")}</Note>
+        )}
+        {status?.bypass && (
+          <Note>{tr("Compare → Apply NR is off in the game INI.", "В INI отключён Compare → Apply NR.")}</Note>
+        )}
+        {status?.issue && <Note>{status.issue}</Note>}
+        {status?.exeMissing && <Note>{explanations["missing-exe"]}</Note>}
+        {visible && game && status && (
+          <Session key={appid} appid={appid} installed={installed} details={details} requested={settings.Model} />
+        )}
+        {installed && (
+          <>
+            <Profile {...profileProps} quick />
+            {!saving && live && <Note>{live}</Note>}
+            <Action click={() => setDetails(!details)}>{tr("Diagnostics", "Диагностика")}</Action>
+            <Action
+              click={() => {
+                setProfile(!profile);
+                confirm("");
+              }}
+            >
+              {tr("Profile & comparison", "Профиль и сравнение")}
+            </Action>
+          </>
+        )}
+        {status?.external && (
+          <>
+            <Note>
+              {tr(
+                "External INI edits · last agreed → game. Accepting also approves the file hash for replacement on update or removal. Back up custom edits.",
+                "Внешние изменения INI · было → в игре. Выбор разрешает замену файла при обновлении или удалении. Сохраните свою копию.",
+              )}
+              {Object.entries(status.external.changes).map(([name, [a, b]]) => (
+                <div key={name} style={{ overflowWrap: "anywhere" }}>
+                  {name}: {a ?? "—"} → {b ?? "—"}
+                </div>
+              ))}
+              {status.external.hash}
+            </Note>
+            {(["game", "profile"] as const).map((key) => (
+              <Action
+                key={key}
+                disabled={blocked}
+                click={() =>
+                  void run("INI…", async () => {
+                    await mutate((id, rev) => resolveIni(appid, key, status.external!.hash, id, rev));
+                    await select(appid);
+                  })
+                }
+              >
+                {key === "game" ? tr("Use game INI", "Взять из игры") : tr("Apply saved profile", "Применить профиль")}
+              </Action>
+            ))}
+          </>
+        )}
+        {!installed && library}
       </PanelSection>
-    </>}
-    <PanelSection title={`Plugin updates · ${runtime.version}`}>
-      <Note>{updateMessage || "Check for a newer plugin version. Game files stay unchanged."}</Note>
-      <Row><ButtonItem {...stacked} disabled={checking || busy} onClick={checkPlugin}>Check GitHub for updates</ButtonItem></Row>
-      {release.version && <Row><ButtonItem {...stacked} disabled={blocked} label="Confirm in Decky"
-        onClick={updatePlugin}>Update plugin · {release.version}</ButtonItem></Row>}
-    </PanelSection>
-  </>;
+      {installed && profile && (
+        <PanelSection title={tr("Game profile", "Профиль игры")}>
+          <Note>
+            {tr(
+              "Auto-save. Compare one scene OFF → ON → OFF. Use split view for images, full screen for timings.",
+              "Автосохранение. Сравните одну сцену ВЫКЛ → ВКЛ → ВЫКЛ. Разделение экрана — для картинки, полный экран — для замера.",
+            )}
+          </Note>
+          <Note>
+            {installed.layers
+              ? tr(
+                  "Quality per Optimized model. Balanced: Silver only.",
+                  "Качество для каждой Optimized. Balanced только для Silver.",
+                )
+              : tr("Model Quality is fixed by this engine.", "Качество зафиксировано движком.")}
+          </Note>
+          <Profile {...profileProps} quick={false} />
+          {undo && (
+            <Action disabled={blocked || !!status?.external} click={() => void run("Undo…", () => recall(undo))}>
+              {tr("Undo style / reset", "Отменить смену стиля / сброс")}
+            </Action>
+          )}
+          <Note>
+            {tr(
+              "After comparison, keep two local snapshots for this game.",
+              "После сравнения можно сохранить два варианта для игры на этом устройстве.",
+            )}
+          </Note>
+          <Row>
+            <TextField
+              label={tr("Snapshot name", "Название варианта")}
+              value={presetName}
+              onChange={(e) => setPresetName(e.currentTarget.value.slice(0, 40))}
+            />
+          </Row>
+          {["A", "B"].map((slot) => (
+            <Fragment key={slot}>
+              <Action
+                disabled={blocked || !!status?.external || !presetName.trim()}
+                click={() => {
+                  const next = { ...presets, [slot]: { name: presetName.trim(), values: settings } };
+                  try {
+                    localStorage.setItem(`dnr.presets.${appid}`, JSON.stringify(next));
+                    setPresets(next);
+                    setPresetName("");
+                  } catch {
+                    notify(tr("Storage unavailable.", "Нет доступа к хранилищу."));
+                  }
+                }}
+              >{`${tr("Save to", "Сохранить в")} ${slot} · ${presets[slot]?.name ?? "—"}`}</Action>
+              {presets[slot] && (
+                <Action
+                  disabled={blocked || !!status?.external}
+                  click={() => void run("Profile…", () => recall(presets[slot].values))}
+                >{`${tr("Apply", "Применить")} ${slot} · ${presets[slot].name}`}</Action>
+              )}
+            </Fragment>
+          ))}
+          <Action disabled={blocked || !!status?.external} click={() => confirm("reset")}>
+            {tr("Reset profile", "Сбросить профиль")}
+          </Action>
+          {confirmation === "reset" && (
+            <>
+              <Note>
+                {game?.name} · {tr("Reset turns NR ON", "Сброс включит NR")}:{" "}
+                {Object.entries(initial)
+                  .map(([k, v]) => `${k}=${v}`)
+                  .join(", ")}
+              </Note>
+              <Action disabled={blocked} click={() => void run("Resetting…", reset)}>
+                {tr("Confirm reset", "Подтвердить сброс")}
+              </Action>
+              <Action click={() => confirm("")}>{tr("Cancel", "Отмена")}</Action>
+            </>
+          )}
+        </PanelSection>
+      )}
+      {installed && (
+        <Action
+          click={() => {
+            setFiles(!files);
+            confirm("");
+          }}
+        >
+          {tr("Connection & files", "Подключение и файлы")}
+        </Action>
+      )}
+      {(!installed || files) && (
+        <PanelSection title={tr("Connection", "Подключение")}>
+          {installed && library}
+          {game && status && (
+            <>
+              {game.account && !game.outside && (
+                <Row>
+                  <ButtonItem {...stacked} disabled={blocked} onClick={() => void run("Choosing EXE…", chooseExe)}>
+                    {tr("Choose game EXE", "Выбрать EXE игры")}
+                  </ButtonItem>
+                </Row>
+              )}
+              {!!targets.length ? (
+                <Row>
+                  <DropdownItem
+                    {...stacked}
+                    label={tr("Game executable", "Исполняемый файл игры")}
+                    disabled={blocked}
+                    selectedOption={exe}
+                    rgOptions={targets.map((t) => {
+                      const path =
+                        game.install_dir && t.exe.startsWith(game.install_dir + "/")
+                          ? t.exe.slice(game.install_dir.length + 1)
+                          : t.exe;
+                      return { label: `${t.label ? t.label + " · " : ""}${path} · ${t.architecture}`, data: t.exe };
+                    })}
+                    onChange={({ data }) => {
+                      setExe(data);
+                      setPlan(undefined);
+                    }}
+                  />
+                </Row>
+              ) : (
+                <Note>{tr("No compatible Windows executable found.", "Не найден совместимый Windows EXE.")}</Note>
+              )}
+              {targets.length > 0 && !target && (
+                <Note>
+                  {tr("Connected EXE missing. Select a replacement.", "Подключённый EXE не найден. Выберите замену.")}
+                </Note>
+              )}
+              {target && (
+                <>
+                  <Note>{target.exe}</Note>
+                  <Row>
+                    <DropdownItem
+                      {...stacked}
+                      label={tr("Integration", "Интеграция")}
+                      disabled={blocked}
+                      selectedOption={mode}
+                      rgOptions={["Auto", "OptiScaler", "ReShade"].map((data) => ({ label: data, data }))}
+                      onChange={({ data }) => {
+                        setMode(data);
+                        setPlan(undefined);
+                      }}
+                    />
+                  </Row>
+                  {mode === "Auto" && <Note>Auto → {selected}</Note>}
+                  {incompatible && (
+                    <Note>
+                      {tr(
+                        "OptiScaler needs x64. Choose Auto or ReShade.",
+                        "OptiScaler требует x64. Выберите Auto или ReShade.",
+                      )}
+                    </Note>
+                  )}
+                  <Note>
+                    {tr("Auto clue (not proof)", "Подсказка Auto (не гарантия)")}: {target.hint || "—"} ·{" "}
+                    {game.account ? tr("EXE folder", "папка EXE") : tr("game tree", "папка игры и вложенные")}
+                  </Note>
+                  {installed && showConnect && (
+                    <Note>
+                      {installed.exe} · {installed.mode} · {installed.engine} → {exe} · {selected} · {runtime.current}.{" "}
+                      {tr(
+                        "Controls still edit the current connection.",
+                        "Профиль пока относится к текущему подключению.",
+                      )}
+                    </Note>
+                  )}
+                  {changed && (
+                    <Note>
+                      {tr(
+                        "Close the game to reconnect. Your profile stays with this game.",
+                        "Закройте игру для переподключения. Профиль останется у игры.",
+                      )}
+                    </Note>
+                  )}
+                  {showConnect
+                    ? connect
+                    : !runtime.current && (
+                        <Note>{tr("Install DLSSNR-AMD above first.", "Сначала установите DLSSNR-AMD.")}</Note>
+                      )}
+                </>
+              )}
+            </>
+          )}
+          {installed && (
+            <>
+              <Note>
+                {tr("Connected:", "Подключено:")} {installed.mode} · {installed.engine}
+              </Note>
+              {installed.exe !== exe && <Note>{installed.exe}</Note>}
+              <Note>
+                {tr("Expected Proton options:", "Ожидаемые параметры Proton:")} {installed.launch}
+                <br />
+                {tr("DXGI loads the host only.", "DXGI загружает только хост.")}{" "}
+                {installed.mode === "OptiScaler"
+                  ? tr("Enable DLSS, FSR or XeSS in-game.", "Включите DLSS, FSR или XeSS в игре.")
+                  : tr(
+                      "Use DirectX 10–12 and check Home → Add-ons.",
+                      "Используйте DirectX 10–12 и проверьте Home → Add-ons.",
+                    )}
+              </Note>
+              {!!status?.missing && (
+                <Note>
+                  {tr(
+                    "Apply changes to repair missing files:",
+                    "Для восстановления примените изменения. Отсутствует файлов:",
+                  )}{" "}
+                  {status.missing}
+                </Note>
+              )}
+              {!!status?.missingFiles?.length && <Note>{status.missingFiles.join(", ")}</Note>}
+              <Note>
+                {tr("Free in game folder", "Свободно в папке игры")}: {space(status.free)} · {status.scanMs} ms
+              </Note>
+              {status.legacy && (
+                <>
+                  <Note>
+                    {tr(
+                      "Legacy connection: original history unknown. Check each backup yourself. — means you confirm there was no original. Cancel by leaving this section.",
+                      "Старое подключение: история неизвестна. Проверьте копии самостоятельно. Прочерк означает, что вы подтверждаете отсутствие оригинала. Для отмены закройте раздел.",
+                    )}{" "}
+                    {installed.backup}
+                    {Object.entries(status.legacy.states).map(([name, value]) => (
+                      <div style={{ overflowWrap: "anywhere" }} key={name}>
+                        {name}: {value.sha256 || "—"}
+                      </div>
+                    ))}
+                  </Note>
+                  <Action
+                    disabled={blocked}
+                    click={() =>
+                      void run("Backups…", async () => {
+                        await mutate((id, rev) => acceptLegacy(appid, status.legacy!.token, id, rev));
+                        await select(appid);
+                      })
+                    }
+                  >
+                    {tr("I verified these originals and absences", "Подтверждаю оригиналы и их отсутствие")}
+                  </Action>
+                </>
+              )}
+              <Action
+                disabled={blocked || running()}
+                click={() =>
+                  void run("Steam…", async () => {
+                    const text = await configureLaunch(appid, true, installed.launch, game);
+                    steamResult(true, installed.launch, text);
+                    notify(text);
+                  })
+                }
+              >
+                {tr("Configure Steam launch", "Настроить запуск Steam")}
+              </Action>
+              <Action disabled={blocked || running() || !!status.legacy} click={() => confirm("remove")}>
+                {tr("Remove from this game", "Отключить игру")}
+              </Action>
+              {confirmation === "remove" && (
+                <>
+                  <Note>
+                    {game?.name} · {installed.exe} ·{" "}
+                    {tr("Restore originals? Profile kept.", "Восстановить оригиналы? Профиль сохранится.")}
+                  </Note>
+                  <Action disabled={blocked} click={() => void run("Restoring…", uninstall)}>
+                    {tr("Confirm removal", "Подтвердить отключение")}
+                  </Action>
+                  <Action click={() => confirm("")}>{tr("Cancel", "Отмена")}</Action>
+                </>
+              )}
+            </>
+          )}
+          {receipt && (!appid || receipt.id === appid) && (
+            <>
+              <Note>
+                Steam · {receipt.id} · {receipt.message}
+              </Note>
+              {receipt.account && (
+                <Action
+                  disabled={blocked || running()}
+                  click={() =>
+                    void run("Steam…", async () => {
+                      const targetGame = games.find((g) => g.appid === receipt.id);
+                      const current = await getStatus(receipt.id);
+                      if (
+                        !!current.manifest !== receipt.install ||
+                        (receipt.install && current.manifest?.launch !== receipt.launch)
+                      )
+                        throw Error("Connection changed");
+                      const text = await retrySteam(receipt, targetGame);
+                      setReceipt(recordSteam(receipt.id, receipt.install, receipt.launch, text));
+                      notify(text);
+                    })
+                  }
+                >
+                  {tr("Retry Steam only", "Повторить только Steam")}
+                </Action>
+              )}
+            </>
+          )}
+        </PanelSection>
+      )}
+      {!!runtime.current && (
+        <PanelSection title={`DLSSNR-AMD · ${runtime.current}`}>
+          {!maintenance && engineMessage && <Note>{engineMessage}</Note>}
+          <Action click={() => setService(!service)}>{tr("Maintenance", "Обслуживание")}</Action>
+        </PanelSection>
+      )}
+      {runtime.current && tools}
+    </>
+  );
 }
 
-export default definePlugin(() => ({ name: title, alwaysRender: true, titleView: <div className={staticClasses.Title}>{title}</div>, content: <Content />, icon: <FaWandMagicSparkles /> }));
+export default definePlugin(() => ({
+  name: title,
+  alwaysRender: true,
+  titleView: <div className={staticClasses.Title}>{title}</div>,
+  content: <Content />,
+  icon: <FaWandMagicSparkles />,
+}));

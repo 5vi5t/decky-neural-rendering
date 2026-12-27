@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reconnect, configureLaunch, launchOption, promptUpdate, visibleGames } from '../src/steam.ts';
+import { Uncertain, lastSteam, recordSteam, retrySteam, reconnect, configureLaunch, launchOption, promptUpdate, visibleGames } from '../src/steam.ts';
 
 function client(value) {
   const storage = new Map();
@@ -235,4 +235,21 @@ test('reconnect does not commit after Steam failure, change custom options or to
   assert.match((await reconnect({...direct, shortcut:''}, 'old', launchOption, deploy)).launch, /manually/);
   assert.equal(deployed, 1);
   assert.equal(changes.length, 2);
+});
+test('Steam receipts stay on the original account and uncertain commits do not roll back Steam', async () => {
+  const writes = client('');
+  globalThis.window = {App: {GetCurrentUser: () => ({strSteamID: '76561197960265735'})}};
+  await assert.rejects(reconnect({appid:'42'}, 'old', launchOption, async () => {
+    throw new Uncertain('checking');
+  }), /checking/);
+  assert.deepEqual(writes, [[42, launchOption]]);
+  const receipt = recordSteam('42', false, '', 'pending');
+  assert.deepEqual(lastSteam(), receipt);
+  window.App.GetCurrentUser = () => ({strSteamID:'76561197960265736'});
+  assert.equal(lastSteam(), undefined);
+  await assert.rejects(retrySteam(receipt), /account/);
+  assert.deepEqual(writes, [[42, launchOption]]);
+  window.App.GetCurrentUser = () => ({strSteamID:'76561197960265735'});
+  assert.match(await retrySteam(receipt), /restored/);
+  assert.deepEqual(writes, [[42, launchOption], [42, '']]);
 });

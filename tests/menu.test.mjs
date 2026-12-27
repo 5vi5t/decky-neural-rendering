@@ -22,7 +22,7 @@ test('QAM: global install and update without games, then connect a shortcut and 
     engine_status: () => ({current, engines: [fixed, quality], home: '/home', version: '0.5.0'}),
     get_status: id => ({settings: {Model: 'CC_SMALL_FP8_OPTIMIZED', Style: '0'}, manifest,
       targets: id === shortcut && !manifest ? [] : [target, launcher]}),
-    launch_for: () => 'options',
+    file_plan: () => ({token:'reviewed',code:'clear',conflicts:{},launch:'options'}),
     pick_exe: (...args) => { actions.push(args); return {settings: {}, targets: [target]}; },
     start_engine: (...args) => {
       actions.push(['install', ...args]);
@@ -35,9 +35,9 @@ test('QAM: global install and update without games, then connect a shortcut and 
       return {version: '0.1.3', message: 'New engine available'};
     },
     attach_game: (...args) => {
-      actions.push(['attach', ...args]);
+      actions.push(['attach', ...args.slice(0,6)]);
       manifest = {exe: args[1], request: args[2], engine: current, mode: args[2] === 'Auto' ? 'ReShade' : args[2], layers: current === quality, launch: 'options'};
-      return {message: 'Connected', launch: 'options'};
+      return {running:false,result:{message:'Connected',launch:'options'}};
     },
   };
   const api = {_version: 2, callable: name => async (...args) => rpc[name](...args),
@@ -49,7 +49,7 @@ test('QAM: global install and update without games, then connect a shortcut and 
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   globalThis.SP_REACT = React;
   globalThis.SP_JSX = jsx;
-  globalThis.DFL = {Router: {RunningApps: running}, staticClasses: {}, PanelSection: 'section', PanelSectionRow: 'row',
+  globalThis.DFL = {Router: {RunningApps: running}, staticClasses: {}, TextField: 'search', PanelSection: 'section', PanelSectionRow: 'row',
     ...Object.fromEntries(controls.map(c => [c,c]))};
   const plugin = (await import('../dist/index.js')).default();
   let tree;
@@ -93,8 +93,9 @@ test('QAM: global install and update without games, then connect a shortcut and 
   assert.deepEqual(actions[2], ['install', 'latest', '', '0.1.3']);
   library = [{appid:'12', name:'SDK'}, {appid:'13', name:'Game', install_dir:'/games/Very long title'}, game];
   await click('Refresh library');
-  assert.deepEqual(field(games).rgOptions.map(o => o.label), ['Choose game', 'Game', 'Non-Steam · Third party']);
+  assert.deepEqual(field(games).rgOptions.map(o => o.label), ['Choose game', 'Game', 'Non-Steam · Third party · 7 · shortcut-7-3300000000']);
   assert.equal(field(games).selectedOption, '');
+  await click('Maintenance');
   await change(games, '13');
   assert.equal(field('Game executable').selectedOption, exe);
   assert.match(field('Game executable').rgOptions[0].label, /^Recommended/);
@@ -105,34 +106,42 @@ test('QAM: global install and update without games, then connect a shortcut and 
   assert.deepEqual(actions[3], [shortcut, exe]);
   assert.equal(tree.root.findAllByType('ToggleField').some(n => /anti-cheat/i.test(n.props.label)), false);
   assert.match(JSON.stringify(tree.toJSON()), /anti-cheat/);
+  await click('Review files');
   running.push({appid: 3300000000});
   await click('Connect to game');
   assert.match(messages.at(-1), /Close the game/);
   assert.equal(actions.length, 4);
   running.pop();
+  await act(async()=>tree.update(React.cloneElement(plugin.content)));
   await click('Connect to game');
-  assert.deepEqual(actions[4], ['attach', shortcut, exe, 'Auto', false, '0.1.3']);
+  assert.deepEqual(actions[4], ['attach', shortcut, exe, 'Auto', 'reviewed', '0.1.3', null]);
+  assert.equal(button('Remove from this game'),undefined);
+  await click('Connection & files');
+  await click('Profile & comparison');
   await click('Advanced · choose version');
   assert.equal(field('DLSSNR-AMD version').selectedOption, 'latest');
   await change('DLSSNR-AMD version', quality);
   await click(`Install ${quality}`);
   assert.deepEqual(actions[5], ['install', quality, '', '']);
   assert.equal(manifest.engine, '0.1.3');
+  await click('Review files');
   await click(`Apply ${quality} to game`);
-  assert.deepEqual(actions[6], ['attach', shortcut, exe, 'Auto', false, quality, 'options']);
+  assert.deepEqual(actions[6], ['attach', shortcut, exe, 'Auto', 'reviewed', quality, 'options']);
   assert.equal(field('Model Quality').rgOptions.length, 3);
   vertical();
   assert.deepEqual(field('Integration').rgOptions.map(o => o.data), ['Auto', 'OptiScaler', 'ReShade']);
   assert.equal(button('Apply changes'), undefined);
   await change('Game executable', launcher.exe);
   await change('Integration', 'OptiScaler');
+  await click('Review files');
   running.push({appid:3300000000});
   await click('Apply changes');
   assert.match(messages.at(-1), /Close the game/);
   assert.equal(actions.length, 7);
   running.pop();
+  await act(async()=>tree.update(React.cloneElement(plugin.content)));
   await click('Apply changes');
-  assert.deepEqual(actions[7], ['attach', shortcut, launcher.exe, 'OptiScaler', false, quality, 'options']);
+  assert.deepEqual(actions[7], ['attach', shortcut, launcher.exe, 'OptiScaler', 'reviewed', quality, 'options']);
   assert.equal(field('Game executable').selectedOption, launcher.exe);
   assert.equal(field('Integration').selectedOption, 'OptiScaler');
   assert.equal(button('Apply changes'), undefined);
@@ -146,7 +155,7 @@ test('QAM: global install and update without games, then connect a shortcut and 
     assert.equal(id, shortcut);
     patches.push(patch);
     if (patches.length === 1) await new Promise(resolve => { release = resolve; });
-    return {settings: {...Object.assign(settings, patch)}};
+    return {running:false,result:{settings: {...Object.assign(settings, patch)}}};
   };
   await act(async () => { field('Intensity').onChange(.75); });
   assert.equal(field(games).disabled, true);
@@ -167,7 +176,8 @@ test('QAM: global install and update without games, then connect a shortcut and 
   assert.equal(field('Style').selectedOption, '2');
   assert.equal(field(games).disabled, false);
   assert.equal(button('Update plugin · 0.5.1').disabled, false);
-  rpc.save_settings = () => { throw Error('disk full'); };
+  rpc.save_settings = () => ({running:false,error:'disk full'});
+  rpc.get_status = () => ({settings,manifest,targets:[target,launcher]});
   await act(async () => field('Intensity').onChange(1.3));
   assert.equal(field('Intensity').value, .5);
   assert.match(messages.at(-1), /Save failed: disk full/);
