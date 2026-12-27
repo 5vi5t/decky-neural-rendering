@@ -1,6 +1,6 @@
 {
   "name": "decky-neural-rendering",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "private": true,
   "type": "module",
   "description": "AMD RDNA 4 only (Radeon RX 9000). Steam Machine (RDNA 3) and Steam Deck (RDNA 2) are not supported. DLSSNR-AMD profiles for offline Proton games.",

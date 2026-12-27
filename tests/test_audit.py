@@ -19,6 +19,8 @@ class PowerCut(BaseException):
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    plugin: main.Plugin
+    ini: Path
     setUp = fixtures.PluginTests.setUp
     deploy = fixtures.PluginTests.deploy
     fake_archives = fixtures.PluginTests.fake_archives
@@ -126,6 +128,49 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         backup.write_bytes(b'original')
         self.plugin._accept_legacy('42', review['token'])
         self.assertEqual((await self.plugin.remove('42'))['restored'], ['dxgi.dll'])
+
+    async def migrate_v1(self, change_before_review=False):
+        old = self.connected()
+        old['format'] = 1
+        del old['snapshot'], old['inode']
+        for item in old['files']:
+            del item['original']
+        self.plugin._save_manifest(old)
+        status = await self.plugin.get_status('42')
+        if change_before_review:
+            self.change_local_tone()
+        receipt = await self.plugin.accept_legacy(
+            '42', status['legacy']['token'], 'migration-verify', status['revision']
+        )
+        self.assertIn('result', receipt)
+        self.assertEqual(self.plugin._installed('42')['format'], 2)
+
+    def change_local_tone(self):
+        before = self.ini.read_bytes()
+        after = before.replace(b'NRLocalTone = 1', b'NRLocalTone = 0.4')
+        self.assertNotEqual(before, after)
+        self.ini.write_bytes(after)
+        return after
+
+    async def test_clean_legacy_ini_becomes_merge_baseline(self):
+        await self.migrate_v1()
+        edited = self.change_local_tone()
+        status = await self.plugin.get_status('42')
+        diff = {'RenoDX.NRLocalTone': ['1', '0.4']}
+        self.assertEqual(status['external']['changes'], diff)
+        receipt = await self.plugin.save_settings('42', {'Intensity': 0.75}, 'migration-edit', status['revision'])
+        self.assertEqual(receipt['result']['external']['changes'], diff)
+        self.assertEqual(self.ini.read_bytes(), edited.replace(b'NRIntensity = 1', b'NRIntensity = 0.75'))
+
+    async def test_legacy_backup_review_does_not_accept_changed_ini(self):
+        await self.migrate_v1(change_before_review=True)
+        before = self.ini.read_bytes()
+        self.assertNotIn('snapshot', self.plugin._installed('42'))
+        status = await self.plugin.get_status('42')
+        self.assertEqual(status['external']['changes']['RenoDX.NRLocalTone'], [None, '0.4'])
+        with self.assertRaisesRegex(ValueError, 'External change'):
+            await self.plugin.save_settings('42', {'LocalTone': 0.7})
+        self.assertEqual(self.ini.read_bytes(), before)
 
     async def test_three_way_merge_and_explicit_review(self):
         self.deploy()

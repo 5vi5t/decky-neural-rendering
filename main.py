@@ -445,13 +445,21 @@ class Plugin:
 
     def _accept_legacy(self, appid, token):
         record = self._installed(appid)
-        filesys.check_root(record)
+        folder = filesys.check_root(record)
         review = filesys.legacy(record, game_path)
         if not review or token != review['token']:
             raise ValueError('Backups changed. Review them again.')
         for item in record['files']:
             item['original'] = review['states'][item['path']]
-        record.update(format=2, inode=filesys.root_id(Path(record['directory'])), legacyConfirmed=True)
+            if item['path'] == INI:
+                # Confirming backups isn't consent to import external settings.
+                # Hash and parse the very same bytes, including any CRLFs.
+                ini = game_path(folder, INI)
+                if ini.is_file():
+                    raw = ini.read_bytes()
+                    if hashlib.sha256(raw).hexdigest() == item['sha256']:
+                        record['snapshot'] = dnr.parse(raw.decode('utf-8'), record['layers'])[0]
+        record.update(format=2, inode=filesys.root_id(folder), legacyConfirmed=True)
         self._save_manifest(record)
         return {'message': 'Backup choices saved.'}
 
@@ -935,9 +943,8 @@ class Plugin:
                 'engines': sorted(self._catalog(), key=dnr.version_key, reverse=True)}
 
     async def engine_status(self):
-        job = await self.engine_job()
         status = await asyncio.to_thread(self._engine_status)
-        status['job'] = job
+        status['job'] = await self.engine_job()
         return status
 
     async def check_engine(self):

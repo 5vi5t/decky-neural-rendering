@@ -115,7 +115,7 @@ function Content() {
   const [exe, setExe] = useState("");
   const [mode, setMode] = useState("Auto");
   const { engine, advanced, local, versions } = useSyncExternalStore(subscribe, () => draft);
-  const [job, setJob] = useState<Job>();
+  const [job, setJob] = useState<Job & { emptyPolls?: number }>();
   const [plan, setPlan] = useState<Plan>();
   const [details, setDetails] = useState(false);
   const [profile, setProfile] = useState(false);
@@ -344,17 +344,27 @@ function Content() {
       try {
         const next = await within(engineJob(), 15);
         if (mounted) {
-          if (job.id !== "pending" && next && next.id !== job.id) {
+          const missingStart = job.id === "pending" && next === null;
+          // Allow a delayed start to arrive (5 polls × 600 ms), then confirm
+          // absence via the full status. Never replay a mutating RPC here.
+          const emptyPolls = (job.emptyPolls ?? 0) + 1;
+          if (missingStart && emptyPolls < 5) {
+            setJob({ ...job, emptyPolls });
+          } else if (missingStart || (job.id !== "pending" && next && next.id !== job.id)) {
             const latest = await within(engineStatus(), 15);
-            if (mounted) {
-              setRuntime(latest);
-              receive(latest.job ?? null);
-            }
+            if (!mounted) return;
+            setRuntime(latest);
+            if (missingStart && latest.job === null) {
+              setJob(undefined);
+              setEngineNote(
+                tr("No installation job found. You can retry.", "Задание установки не найдено. Можно повторить."),
+              );
+            } else receive(latest.job ?? null);
           } else receive(next);
         }
       } catch (e) {
         if (mounted) {
-          setJob({ ...job, stage: `${unknown} ${reason(e)}` });
+          setJob({ ...job, emptyPolls: 0, stage: `${unknown} ${reason(e)}` });
           setEngineNote(unknown);
         }
       }
