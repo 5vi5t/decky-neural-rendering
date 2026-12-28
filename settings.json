@@ -2,7 +2,7 @@
   "NeuralUplift": {"start": "1", "key": "NeuralUplift", "en": "Neural rendering", "ru": "Нейрорендеринг"},
   "Intensity": {"start": "1", "key": "NRIntensity", "en": "Intensity", "ru": "Интенсивность", "range": [0, 2]},
   "Model": {"start": "CC_SMALL_FP8", "key": "Network.Model", "en": "Model", "ru": "Модель", "options": ["CC_SMALL_FP8", "CC_SMALL_FP8_OPTIMIZED", "CC_SILVER_AARDWOLD", "CC_SILVER_AARDWOLD_OPTIMIZED"]},
-  "ModelQuality": {"start": "0", "key": "Layers", "en": "Model Quality", "ru": "Качество модели", "options": ["0", "1", "2", "3"], "when": {"Model": ["CC_SMALL_FP8_OPTIMIZED", "CC_SILVER_AARDWOLD_OPTIMIZED"], "layers": ["1"]}},
+  "ModelQuality": {"start": "0", "key": "Layers", "en": "Model Quality", "ru": "Качество модели", "options": ["0", "1", "2", "3"], "when": {"Model": ["CC_SMALL_FP8_OPTIMIZED", "CC_SILVER_AARDWOLD_OPTIMIZED"], "layers": ["1"]}, "exclude_by_model": {"CC_SMALL_FP8_OPTIMIZED": ["1"]}},
   "ResolutionScale": {"start": "1", "key": "NRResolutionScale", "en": "Model resolution", "ru": "Масштаб модели", "range": [0.35, 1]},
   "Style": {"start": "0", "key": "NRStyle", "en": "Style", "ru": "Стиль", "options": ["0", "1", "2"]},
   "StyleGrading": {"start": "1", "key": "Network.Style Grade", "en": "Style grading", "ru": "Цветокоррекция", "when": {"Style": ["1", "2"]}},

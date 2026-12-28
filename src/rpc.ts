@@ -6,6 +6,7 @@ export type Target = { label?: string; exe: string; architecture: string; automa
 export type Job =
   | { id: string; running: true; stage: string; percent: number }
   | { id: string; running: false; current?: string; message: string };
+export type GpuInfo = { status: "rdna4" | "amd-other" | "non-amd" | "unknown"; devices?: string[] };
 export type Engine = {
   free?: number;
   recovery?: boolean;
@@ -14,6 +15,9 @@ export type Engine = {
   home: string;
   version: string;
   engines: string[];
+  engineSizes?: Record<string, number>;
+  modelSize?: number;
+  gpu?: GpuInfo;
 };
 export type Plan = {
   dataFree: number;
@@ -29,6 +33,7 @@ export type Plan = {
 export type Status = {
   writable?: boolean;
   bypass?: boolean;
+  renodxDisabled?: boolean;
   revision: string;
   free?: number;
   issue?: string;
@@ -52,11 +57,15 @@ export type Status = {
     launch: string;
   };
 };
-export type Release = { message?: string; version?: string; layers?: boolean; url?: string };
+export type Release = { message?: string; version?: string; url?: string };
 export type Installed = { message: string; launch: string };
-export const listGames = callable<[], { games: Game[] }>("list_games");
+export type PresetsMap = Record<string, { name: string; values: Settings }>;
+export type SteamLaunchRecord = { value: string; account: string } | null;
+
+export const listGames = callable<[boolean?], { games: Game[]; scanMs?: number }>("list_games");
 export const engineStatus = callable<[], Engine>("engine_status");
 export const startEngine = callable<[string, string, string], Job>("start_engine");
+export const cancelEngine = callable<[], { cancelling: boolean }>("cancel_engine");
 export const engineJob = callable<[], Job | null>("engine_job");
 export type Saved = Pick<Status, "settings" | "external" | "revision">;
 export type Removed = { message: string; removed: string[]; restored: string[]; preserved: string[]; backup: string };
@@ -82,6 +91,11 @@ export const checkUpdate = callable<[], Release>("check_update");
 export const prepareUpdate = callable<[string], Update>("prepare_update");
 export const checkEngine = callable<[], Release>("check_engine");
 export const progress = callable<[], { stage?: string; percent: number }>("progress");
+export const getPresets = callable<[string], PresetsMap>("get_presets");
+export const savePreset = callable<[string, string, string, Settings], PresetsMap>("save_preset");
+export const deletePreset = callable<[string, string], PresetsMap>("delete_preset");
+export const getSteamLaunch = callable<[string], SteamLaunchRecord>("get_steam_launch");
+export const setSteamLaunch = callable<[string, string, string | null], boolean>("set_steam_launch");
 
 // Decky's RPC can remain pending across disconnects. Time out each step
 // separately so a late download cannot open an unexpected install prompt.

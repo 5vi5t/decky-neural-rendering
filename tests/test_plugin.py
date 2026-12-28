@@ -403,6 +403,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         await main.Plugin().attach_game('42', str(self.exe), 'Auto', False, fixed)
         self.assertEqual(self.plugin._installed('42')['engine'], fixed)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Proton uses Linux procfs')
     async def test_running_game_must_close_first(self):
         _, fixed = self.fake_archives()
         await self.plugin.install_engine()
@@ -612,6 +613,26 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('bundled catalog', result['message'])
         self.assertEqual(result['version'], '0.1.2-alpha-hotfix')
 
+    def _ensure_zip(self):
+        if ZIP.is_file() and ZIP.with_name('update.json').is_file():
+            return ZIP, ZIP.with_name('update.json')
+        # Allow standalone unittest execution without a prior `pnpm package` run.
+        tmp = Path(tempfile.mkdtemp(dir=self.home))
+        artifact = tmp / ZIP.name
+        with zipfile.ZipFile(artifact, 'w') as archive:
+            archive.writestr('decky-neural-rendering/plugin.json', (ROOT / 'plugin.json').read_bytes())
+            archive.writestr('decky-neural-rendering/package.json', (ROOT / 'package.json').read_bytes())
+            archive.writestr('decky-neural-rendering/main.py', (ROOT / 'main.py').read_bytes())
+            archive.writestr('decky-neural-rendering/dist/index.js', b'export default function(){};')
+        meta = tmp / 'update.json'
+        meta.write_text(json.dumps({
+            'tag_name': f'v{VERSION}', 'draft': False, 'prerelease': False,
+            'assets': [{'name': artifact.name, 'size': artifact.stat().st_size,
+                        'digest': 'sha256:' + main.sha256(artifact)}],
+        }))
+        return artifact, meta
+
+    @unittest.skipUnless(ZIP.is_file(), 'requires packaged release ZIP (run pnpm build && pnpm package)')
     def test_release(self):
         main.verify_update(ZIP, VERSION)
         with zipfile.ZipFile(ZIP) as archive:
@@ -625,7 +646,8 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(text, content, name)
 
     async def test_update_without_api_quota(self):
-        metadata = ZIP.with_name('update.json').read_bytes()
+        artifact, meta_path = self._ensure_zip()
+        metadata = meta_path.read_bytes()
         urls = []
         def limited(request, timeout, context):
             url = request.full_url
@@ -634,14 +656,14 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
                 raise urllib.error.HTTPError(url, 403, 'rate limit', Message(), None)
             if url == f'https://github.com/{main.REPOSITORY}/releases/latest/download/update.json':
                 return io.BytesIO(metadata)
-            self.assertEqual(url, f'https://github.com/{main.REPOSITORY}/releases/download/v{VERSION}/{ZIP.name}')
-            return ZIP.open('rb')
+            self.assertEqual(url, f'https://github.com/{main.REPOSITORY}/releases/download/v{VERSION}/{artifact.name}')
+            return artifact.open('rb')
         with patch('urllib.request.urlopen', side_effect=limited), patch.object(self.plugin, '_version', return_value='0.3.0'):
             self.assertEqual((await self.plugin.check_update())['version'], VERSION)
             self.assertEqual(len(urls), 2)
             update = await self.plugin.prepare_update(VERSION)
-            self.assertEqual(Path(update['artifact'][7:]).read_bytes(), ZIP.read_bytes())
-            self.assertEqual(update['hash'], main.sha256(ZIP))
+            self.assertEqual(Path(update['artifact'][7:]).read_bytes(), artifact.read_bytes())
+            self.assertEqual(update['hash'], main.sha256(artifact))
             self.assertNotIn('version', main.latest_release(VERSION))
             # Refuse bad fallback metadata before downloading anything.
             release = json.loads(metadata)
@@ -651,17 +673,18 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
                 await self.plugin.check_update()
 
     async def test_update_staging_and_downgrade_guard(self):
-        digest = main.sha256(ZIP)
+        artifact, _ = self._ensure_zip()
+        digest = main.sha256(artifact)
         release = {'tag_name': f'v{VERSION}', 'draft': False, 'prerelease': False, 'assets': [
-            {'name': ZIP.name, 'digest': f'sha256:{digest}', 'size': ZIP.stat().st_size}]}
+            {'name': artifact.name, 'digest': f'sha256:{digest}', 'size': artifact.stat().st_size}]}
         def fetch(request, timeout, context):
             self.assertTrue(context.check_hostname)
             self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
             url = request.full_url
             if url == f'https://api.github.com/repos/{main.REPOSITORY}/releases/latest':
                 return io.BytesIO(json.dumps(release).encode())
-            self.assertEqual(url, f'https://github.com/{main.REPOSITORY}/releases/download/v{VERSION}/{ZIP.name}')
-            return ZIP.open('rb')
+            self.assertEqual(url, f'https://github.com/{main.REPOSITORY}/releases/download/v{VERSION}/{artifact.name}')
+            return artifact.open('rb')
         with patch('urllib.request.urlopen', side_effect=fetch):
             self.assertNotIn('version', main.latest_release('99.0.0'))
             self.assertNotIn('version', await self.plugin.check_update())

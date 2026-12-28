@@ -4,6 +4,7 @@ import { callable } from "@decky/api";
 import { runningIds } from "./steam";
 import { models, Note, tr } from "./profile";
 import { type Status, within } from "./rpc";
+import type { Tone } from "./ui";
 
 type Sample = {
   source?: string;
@@ -51,6 +52,10 @@ export const explanations: Record<string, string> = {
   "no-log": tr(
     "No matching session in dlssnr-amd.log. Check logging and resume play.",
     "Нет подходящей сессии в dlssnr-amd.log. Проверьте запись журнала и вернитесь в игру.",
+  ),
+  "log-too-large": tr(
+    "dlssnr-amd.log exceeded 1 MiB and the session header fell outside the scan window. Restart the game to start a fresh log.",
+    "Файл dlssnr-amd.log превысил 1 MiB, заголовок сессии вышел за окно чтения. Перезапустите игру для нового журнала.",
   ),
   waiting: tr(
     "Waiting for a runtime report. Resume gameplay for 15 seconds, then reopen.",
@@ -108,9 +113,21 @@ export function Session({
   }, [appid, installed]);
   const state = (value?: boolean | null) =>
     value ? tr("Yes", "Да") : value === false ? tr("No", "Нет") : tr("Unknown", "Нет данных");
-  const game = sample?.game ? `${state(true)} · EXE` : steam ? `${state(true)} · Steam` : state(undefined);
+  const game = sample?.game ? `${state(true)} · EXE` : steam ? `${state(true)} · Steam` : state(steam);
+  const tone: Tone =
+    sample?.active === true
+      ? "ok"
+      : sample?.other ||
+          sample?.reason === "missing-exe" ||
+          sample?.reason === "missing-drive" ||
+          sample?.reason === "changed" ||
+          sample?.reason === "log-too-large"
+        ? "warn"
+        : sample?.reason === "error"
+          ? "error"
+          : "default";
   return (
-    <Note>
+    <Note tone={tone}>
       <strong>{tr("Game running: ", "Игра запущена: ") + game}</strong>
       {installed && (
         <>

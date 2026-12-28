@@ -7,7 +7,7 @@
   "scripts": {
     "build": "rollup -c",
     "package": "bash scripts/package-plugin.sh",
-    "test": "python3 -m unittest discover -s tests -v && node --experimental-strip-types --test tests/*.test.mjs",
+    "test": "python3 -m unittest discover -s tests -v && LC_ALL=C node --experimental-strip-types --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "license": "MIT",
