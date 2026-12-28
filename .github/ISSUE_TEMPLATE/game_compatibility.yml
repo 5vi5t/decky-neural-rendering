@@ -1,0 +1,45 @@
+name: Game compatibility report
+description: Share a tested offline game, integration route, and recommended profile for COMPATIBLE_GAMES.md
+labels: ["compatibility"]
+body:
+  - type: input
+    id: game
+    attributes:
+      label: Game title & Steam AppID (or Non-Steam)
+      placeholder: "e.g. Cyberpunk 2077 (1091500)"
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: GPU, OS, Mesa & Proton
+      placeholder: "e.g. RX 9070 XT, Bazzite (Gaming Mode), Mesa 26.2, GE-Proton 11-11"
+    validations:
+      required: true
+  - type: dropdown
+    id: route
+    attributes:
+      label: Integration route
+      options:
+        - OptiScaler (x64)
+        - ReShade (x64)
+        - ReShade (x86)
+    validations:
+      required: true
+  - type: dropdown
+    id: status
+    attributes:
+      label: Result
+      options:
+        - Works great (confirmed active in Diagnostics)
+        - Works with caveats / minor artifacts
+        - Fails to load / crashes
+    validations:
+      required: true
+  - type: textarea
+    id: profile
+    attributes:
+      label: Recommended profile & notes
+      placeholder: "Model (Small/Silver), Resolution Scale, Style, Intensity, launch options, or special EXE target notes."
+    validations:
+      required: true

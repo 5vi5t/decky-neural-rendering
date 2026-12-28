@@ -1,0 +1,57 @@
+name: Bug report
+description: Report a crash, install failure, broken UI, or INI/Steam launch issue in the plugin
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Hardware check:** This plugin requires **AMD RDNA 4 (Radeon RX 9000 series)** on Linux / Proton with recent Mesa (26.2+). Steam Deck (RDNA 2) and Steam Machine (RDNA 3) are not supported by DLSSNR-AMD.
+  - type: input
+    id: plugin_version
+    attributes:
+      label: Plugin & Engine version
+      placeholder: "e.g. Plugin v0.10.0, Engine 0.1.2-alpha-hotfix"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Hardware, OS, Mesa & Proton
+      placeholder: "e.g. RX 9070 XT, Bazzite 43 / SteamOS, Mesa 26.2, GE-Proton 11-11"
+    validations:
+      required: true
+  - type: dropdown
+    id: route
+    attributes:
+      label: Integration route
+      options:
+        - OptiScaler (x64)
+        - ReShade (x64)
+        - ReShade (x86)
+        - Engine install / Plugin update
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Decky Neural Rendering
+        2. Select game ...
+        3. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostics / Logs
+      description: Paste relevant lines from Decky logs (`journalctl -u plugin_loader` or `~/homebrew/logs/decky-neural-rendering/`) and/or the game's `dlssnr-amd.log`.
+      render: text

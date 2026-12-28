@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Tested Games, Presets & Show & Tell
+    url: https://github.com/5vi5t/decky-neural-rendering/discussions
+    about: Share working games, A/B profiles, screenshots, or ask setup questions in GitHub Discussions.
+  - name: Upstream DLSSNR-AMD Issues
+    url: https://gitlab.com/mochizuki0323/DLSSNR-AMD/-/issues
+    about: Report core neural rendering artifacts, shader bugs, or GPU/Mesa crashes to upstream DLSSNR-AMD.

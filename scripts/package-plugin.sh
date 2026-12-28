@@ -13,7 +13,7 @@ if [[ ${GITHUB_REF_TYPE:-} == tag && $GITHUB_REF_NAME != "v$version" ]]; then
 fi
 python3 - "$root" "release/decky-neural-rendering-v$version.zip" <<'PY'
 from pathlib import Path
-import hashlib, json, sys, zipfile
+import hashlib, json, shutil, sys, zipfile
 root, output = map(Path, sys.argv[1:])
 include = (
     'py_modules', 'settings.json', 'dist/index.js', 'engines.json',
@@ -32,6 +32,9 @@ with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as arch
     for path in sorted(files):
         if not path.is_dir() and '__pycache__' not in path.parts and path.suffix != '.pyc':
             archive.write(path, Path('decky-neural-rendering') / path.relative_to(root))
+# Also provide a stable unversioned alias for Decky's "Install Plugin from URL" latest link.
+latest_alias = output.with_name('decky-neural-rendering.zip')
+shutil.copyfile(output, latest_alias)
 # Keep the release API subset used by the updater available without API quota.
 metadata = output.with_name('update.json')
 version = json.loads((root / 'package.json').read_text())['version']
@@ -40,5 +43,5 @@ metadata.write_text(json.dumps({
     'assets': [{'name': output.name, 'size': output.stat().st_size,
                 'digest': 'sha256:' + hashlib.sha256(output.read_bytes()).hexdigest()}],
 }, indent=2) + '\n')
-print(output, metadata)
+print(output, latest_alias, metadata)
 PY

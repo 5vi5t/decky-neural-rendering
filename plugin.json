@@ -11,6 +11,7 @@
       "proton",
       "optiscaler"
     ],
-    "description": "AMD RDNA 4 only (Radeon RX 9000). Steam Machine (RDNA 3) and Steam Deck (RDNA 2) are not supported. DLSSNR-AMD profiles for offline Proton games."
+    "description": "AMD RDNA 4 only (Radeon RX 9000). Steam Machine (RDNA 3) and Steam Deck (RDNA 2) are not supported. DLSSNR-AMD profiles for offline Proton games.",
+    "image": "https://raw.githubusercontent.com/5vi5t/decky-neural-rendering/main/assets/social-preview.png"
   }
 }

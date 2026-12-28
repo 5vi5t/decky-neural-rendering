@@ -1,14 +1,18 @@
 <div align="center">
 
+![Decky Neural Rendering — DLSS 5 Neural Rendering on AMD RDNA 4](assets/social-preview.png)
+
 # Decky Neural Rendering
 
-Install, update, and tune [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) per game directly from the Decky Loader Quick Access Menu.
+Run, manage, and live-tune **DLSS 5 Neural Rendering** ([DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD)) on **AMD Radeon RX 9000 (RX 9070 / RX 9070 XT)** directly from Steam Gaming Mode on **Bazzite, SteamOS, CachyOS, and ChimeraOS**.
 
 [![Latest Release](https://img.shields.io/github/v/release/5vi5t/decky-neural-rendering?style=flat-square)](https://github.com/5vi5t/decky-neural-rendering/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/5vi5t/decky-neural-rendering/total?style=flat-square)](https://github.com/5vi5t/decky-neural-rendering/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/5vi5t/decky-neural-rendering/build.yml?branch=main&style=flat-square)](https://github.com/5vi5t/decky-neural-rendering/actions)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 ![GPU: AMD RDNA 4](https://img.shields.io/badge/GPU-AMD%20RDNA%204%20only-red?style=flat-square)
+
+[**Install URL**](#-installation--quick-start) · [**Tested Games & Presets**](COMPATIBLE_GAMES.md) · [**Discussions**](https://github.com/5vi5t/decky-neural-rendering/discussions) · [**Report Compatibility**](https://github.com/5vi5t/decky-neural-rendering/issues/new?template=game_compatibility.yml)
 
 </div>
 
@@ -19,14 +23,14 @@ Install, update, and tune [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-A
 
 ---
 
-## Features
+## Why Use This Plugin?
 
-- **Install once, connect offline:** prepares verified `x86`/`x64` ReShade and `x64` OptiScaler templates globally; connecting individual games uses local files only.
-- **Reversible per-game installs:** journaled file transactions with SHA-256 verification and automatic backup/restore of original game files (supports exFAT/FAT32 and external drives).
-- **Live profile tuning & A/B presets:** adjust neural rendering settings directly in Gaming Mode with instant INI updates, one-click A/B snapshots, and Undo.
-- **Steam & Non-Steam games:** auto-detects Unreal Engine `*-Win64-Shipping.exe` targets, supports non-Steam shortcuts, and safely manages or merges Steam launch options.
+- **Install once, connect games offline:** prepares verified `x86`/`x64` ReShade and `x64` OptiScaler templates globally; connecting individual games uses local files only.
+- **Crash-safe & reversible per game:** journaled file transactions with `fsync`, SHA-256 checks, and automatic backup/restore of original game files (supports exFAT/FAT32 and external drives).
+- **Live profile tuning & A/B presets:** adjust model, resolution scale, intensity, local tone/detail, and skin detection directly from the Quick Access Menu with instant INI hot-reload, named A/B snapshots, and Undo.
+- **Steam & Non-Steam games:** auto-detects Unreal Engine `*-Win64-Shipping.exe` targets, supports non-Steam shortcuts, and safely merges with your existing Steam launch options.
 - **Live runtime diagnostics:** monitors the running Proton process, loaded proxy/add-on, active model, and switch confirmations from `dlssnr-amd.log`.
-- **Independent updates:** check and install tested engine versions and plugin releases directly from the menu (with cancellation and SHA-256 verification).
+- **Zero root required & independent updates:** runs without elevated privileges (`flags: []`), checks signed catalog metadata, and updates engines/plugin releases directly in the menu.
 - **Bilingual UI:** English and Russian (`EN` / `RU`) following the Steam client locale.
 
 ---
@@ -35,8 +39,8 @@ Install, update, and tune [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-A
 
 | Requirement | Details |
 | :--- | :--- |
-| **GPU** | AMD RDNA 4 (Radeon RX 9000 series) |
-| **OS & Stack** | Linux / SteamOS with recent RADV/Mesa (26.2+) and Proton (e.g. GE-Proton 11-11) |
+| **GPU** | AMD RDNA 4 (Radeon RX 9000 series, e.g. RX 9070 / RX 9070 XT) |
+| **OS & Stack** | Linux Gaming Mode (Bazzite, SteamOS, CachyOS, ChimeraOS) with Mesa 26.2+ and Proton (e.g. GE-Proton 11-11) |
 | **Loader** | [Decky Loader](https://decky.xyz/) (Python 3.11+, `bash`, `coreutils`) |
 | **Free Space** | At least **6 GiB** in Decky data dir + per-game copies & backups |
 
@@ -45,9 +49,19 @@ Install, update, and tune [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-A
 ## Installation & Quick Start
 
 ### 1. Install the plugin
-1. Download **`decky-neural-rendering-vX.Y.Z.zip`** from [GitHub Releases](https://github.com/5vi5t/decky-neural-rendering/releases/latest) *(do **not** use the source code archive)*.
-2. In Gaming Mode, open **Decky Settings → Developer → Install Plugin from ZIP / URL** and select the downloaded archive.
-3. To update later, open the plugin → **Maintenance → Check GitHub for updates → Update plugin**.
+
+**Option A — 1-step URL install (recommended):**
+1. In Gaming Mode, open **Decky Settings → Developer → Install Plugin from URL**.
+2. Paste the permanent latest-release URL:
+   ```text
+   https://github.com/5vi5t/decky-neural-rendering/releases/latest/download/decky-neural-rendering.zip
+   ```
+
+**Option B — Manual ZIP:**
+1. Download **`decky-neural-rendering-vX.Y.Z.zip`** from [GitHub Releases](https://github.com/5vi5t/decky-neural-rendering/releases/latest) *(do **not** use GitHub's "Source code" archive)*.
+2. Install via **Decky Settings → Developer → Install Plugin from ZIP**.
+
+> To update later, open the plugin → **Maintenance → Check GitHub for updates → Update plugin**.
 
 ### 2. Install the engine (one-time)
 1. Open **Decky → Decky Neural Rendering → Install latest** *(or pick a version / local 310.9.16 DLL/ZIP under **Advanced · choose version**)*.
@@ -71,6 +85,7 @@ Install, update, and tune [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-A
 > [!TIP]
 > Map `End`, `Home`, or `F6` (in-game toggle) via **Steam Input** to open overlays or test A/B split view during gameplay.
 > Standard launch line for `0.1.2-alpha-hotfix`: `WINEDLLOVERRIDES="dxgi=n,b" %command%`.
+> See [COMPATIBLE_GAMES.md](COMPATIBLE_GAMES.md) for starter A/B presets and community-tested titles — or share your results in [Discussions](https://github.com/5vi5t/decky-neural-rendering/discussions).
 
 ---
 
@@ -126,7 +141,7 @@ pnpm package
 pnpm test
 ```
 
-For each stable `vX.Y.Z` release, publish both `release/decky-neural-rendering-vX.Y.Z.zip` and `release/update.json` from the same build run.
+For each stable `vX.Y.Z` release, publish `release/decky-neural-rendering-vX.Y.Z.zip`, `release/decky-neural-rendering.zip` (stable latest URL alias), and `release/update.json` from the same build run.
 
 **Optional integration & Wine probes:**
 
