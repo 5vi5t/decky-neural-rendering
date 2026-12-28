@@ -29,17 +29,17 @@ Captured directly in SteamOS Gaming Mode on **AMD Radeon RX 9070 XT (Mesa 26.2, 
 
 <div align="center">
 
-![Live NR off vs NR on split sweep in The Witcher 3 DX12 on RX 9070 XT](assets/witcher3-demo.gif)
+![Live NR off vs NR on split sweep in Red Dead Redemption 2 on RX 9070 XT](assets/rdr2-demo.gif)
 
-*Real-time `NR off | NR on` split-line sweep in **The Witcher 3 DX12** (`OptiScaler`, `NRHookPoint = 0` — HUD untouched, 6.8 ms on RX 9070 XT).*
+*Real-time `NR off | NR on` split-line sweep in **Red Dead Redemption 2** (`OptiScaler` DX12, `CC_SILVER_AARDWOLD` Photoreal Natural, ~6.3 ms on RX 9070 XT).*
 
 </div>
 
-| Live Decky QAM over Spider-Man Remastered | The Witcher 3 DX12 (`NR off \| NR on`) |
+| Live Decky QAM over Spider-Man Remastered | Red Dead Redemption 2 (`NR off \| NR on`) |
 | :---: | :---: |
-| ![Decky Neural Rendering QAM live diagnostics](assets/qam-live.jpg) | ![The Witcher 3 photorealism split](assets/witcher3-split.jpg) |
-| **Spider-Man Remastered (`NR off \| NR on`)** | **Red Dead Redemption 2 (`NR off \| NR on`)** |
-| ![Spider-Man Remastered photorealism split](assets/spiderman-split.jpg) | ![Red Dead Redemption 2 photorealism split](assets/rdr2-split.jpg) |
+| ![Decky Neural Rendering QAM live diagnostics](assets/qam-live.jpg) | ![Red Dead Redemption 2 photorealism split](assets/rdr2-split.jpg) |
+| **Spider-Man Remastered (`NR off \| NR on`)** | **The Witcher 3 DX12 (`Photoreal Natural · NRHookPoint = 0`)** |
+| ![Spider-Man Remastered photorealism split](assets/spiderman-split.jpg) | ![The Witcher 3 DX12 daytime photorealism](assets/witcher3-split.jpg) |
 
 See [COMPATIBLE_GAMES.md](COMPATIBLE_GAMES.md) for the exact photorealism profiles and measured frame times.
 
