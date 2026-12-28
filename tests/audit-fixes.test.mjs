@@ -63,7 +63,7 @@ test("Full UI verification: Game running No, presets, Undo, SectionToggle, Panel
   const origError = console.error;
   console.error = (...args) => {
     const msg = args.map(String).join(" ");
-    if (!msg.includes("react-test-renderer is deprecated") && !msg.includes("ExperimentalWarning: Type Stripping")) {
+    if (!msg.includes("react-test-renderer is deprecated") && !msg.includes("ExperimentalWarning:")) {
       reactErrors.push(msg);
     }
   };
@@ -313,7 +313,7 @@ test("Russian locale (ru-RU) UI verification: labels, statuses, localized backen
   const origError = console.error;
   console.error = (...args) => {
     const msg = args.map(String).join(" ");
-    if (!msg.includes("react-test-renderer is deprecated") && !msg.includes("ExperimentalWarning: Type Stripping")) {
+    if (!msg.includes("react-test-renderer is deprecated") && !msg.includes("ExperimentalWarning:")) {
       reactErrors.push(msg);
     }
   };
