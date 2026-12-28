@@ -22,6 +22,12 @@ All entries below were live-tested on **AMD Radeon RX 9070 XT (RADV GFX1201)**, 
 | **Marvel's Spider-Man Remastered** | `1817070` | **OptiScaler** (`Spider-Man.exe`) | `5.0 ms` Small · `7.0 ms` Silver Interleaved 3× | ✅ **Works great** (locked 60 FPS) | Full-resolution motion vectors (`VkFormat 83`), clean untouched HUD, works in HDR10. Requires v0.10.1+ for live Diagnostics disambiguation alongside PlayStation's `crs-handler.exe`. |
 | **Red Dead Redemption 2** | `1174180` | **OptiScaler** (`RDR2.exe`) | `4.95 ms` Small · `6.34 ms` Silver Interleaved 3× | ✅ **Works great** (locked 60 FPS) | Set **DX12 + FSR 2 / DLSS** in `system.xml` / graphics settings, and keep **`NRHookPoint = 2`** (Present — `NRHookPoint = 0` skips evaluation in RDR2). Full-res motion vectors (`VkFormat 83`), rock-solid 60 FPS at Ultra 1080p. |
 
+### Verified `NR off | NR on` Visual Comparisons (RX 9070 XT · Photoreal Natural)
+
+| The Witcher 3 DX12 (`6.8 ms`, `NRHookPoint = 0`) | Marvel's Spider-Man Remastered (`7.0 ms`, HDR10) | Red Dead Redemption 2 (`6.34 ms`, `NRHookPoint = 2`) |
+| :---: | :---: | :---: |
+| ![The Witcher 3 DX12 split](assets/witcher3-split.jpg) | ![Spider-Man Remastered split](assets/spiderman-split.jpg) | ![Red Dead Redemption 2 split](assets/rdr2-split.jpg) |
+
 ---
 
 ## Route Selection Cheat Sheet
