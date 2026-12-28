@@ -12,7 +12,7 @@ Run, manage, and live-tune **DLSS 5 Neural Rendering** ([DLSSNR-AMD](https://git
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 ![GPU: AMD RDNA 4](https://img.shields.io/badge/GPU-AMD%20RDNA%204%20only-red?style=flat-square)
 
-[**Install URL**](#-installation--quick-start) · [**Tested Games & Presets**](COMPATIBLE_GAMES.md) · [**Discussions**](https://github.com/5vi5t/decky-neural-rendering/discussions) · [**Report Compatibility**](https://github.com/5vi5t/decky-neural-rendering/issues/new?template=game_compatibility.yml)
+[**Install URL**](#-installation--quick-start) · [**Live Showcase**](#-showcase-amd-radeon-rx-9070-xt) · [**Tested Games & Presets**](COMPATIBLE_GAMES.md) · [**Discussions**](https://github.com/5vi5t/decky-neural-rendering/discussions)
 
 </div>
 
@@ -23,12 +23,34 @@ Run, manage, and live-tune **DLSS 5 Neural Rendering** ([DLSSNR-AMD](https://git
 
 ---
 
+## Showcase (AMD Radeon RX 9070 XT)
+
+Captured directly in SteamOS Gaming Mode on **AMD Radeon RX 9070 XT (Mesa 26.2, DLSSNR-AMD `0.1.2-alpha-hotfix`, `CC_SILVER_AARDWOLD` Photoreal Natural)** at locked **60 FPS** (`~6.8–7.0 ms` neural pass at 1080p):
+
+<div align="center">
+
+![Live NR off vs NR on split sweep in The Witcher 3 DX12 on RX 9070 XT](assets/witcher3-demo.gif)
+
+*Real-time `NR off | NR on` split-line sweep in **The Witcher 3 DX12** (`OptiScaler`, `NRHookPoint = 0` — HUD untouched, 6.8 ms on RX 9070 XT).*
+
+</div>
+
+| Live Decky QAM over Spider-Man Remastered | The Witcher 3 DX12 (`NR off \| NR on`) |
+| :---: | :---: |
+| ![Decky Neural Rendering QAM live diagnostics](assets/qam-live.jpg) | ![The Witcher 3 photorealism split](assets/witcher3-split.jpg) |
+| **Spider-Man Remastered (`NR off \| NR on`)** | **Red Dead Redemption 2 (`NR off \| NR on`)** |
+| ![Spider-Man Remastered photorealism split](assets/spiderman-split.jpg) | ![Red Dead Redemption 2 photorealism split](assets/rdr2-split.jpg) |
+
+See [COMPATIBLE_GAMES.md](COMPATIBLE_GAMES.md) for the exact photorealism profiles and measured frame times.
+
+---
+
 ## Why Use This Plugin?
 
 - **Install once, connect games offline:** prepares verified `x86`/`x64` ReShade and `x64` OptiScaler templates globally; connecting individual games uses local files only.
 - **Crash-safe & reversible per game:** journaled file transactions with `fsync`, SHA-256 checks, and automatic backup/restore of original game files (supports exFAT/FAT32 and external drives).
 - **Live profile tuning & A/B presets:** adjust model, resolution scale, intensity, local tone/detail, and skin detection directly from the Quick Access Menu with instant INI hot-reload, named A/B snapshots, and Undo.
-- **Steam & Non-Steam games:** auto-detects Unreal Engine `*-Win64-Shipping.exe` targets, supports non-Steam shortcuts, and safely merges with your existing Steam launch options.
+- **Steam & Non-Steam games:** auto-detects Unreal Engine `*-Win64-Shipping.exe` and main AAA binaries (filtering crash reporters and launcher stubs), supports non-Steam shortcuts, and safely merges with your existing Steam launch options.
 - **Live runtime diagnostics:** monitors the running Proton process, loaded proxy/add-on, active model, and switch confirmations from `dlssnr-amd.log`.
 - **Zero root required & independent updates:** runs without elevated privileges (`flags: []`), checks signed catalog metadata, and updates engines/plugin releases directly in the menu.
 - **Bilingual UI:** English and Russian (`EN` / `RU`) following the Steam client locale.
@@ -40,7 +62,7 @@ Run, manage, and live-tune **DLSS 5 Neural Rendering** ([DLSSNR-AMD](https://git
 | Requirement | Details |
 | :--- | :--- |
 | **GPU** | AMD RDNA 4 (Radeon RX 9000 series, e.g. RX 9070 / RX 9070 XT) |
-| **OS & Stack** | Linux Gaming Mode (Bazzite, SteamOS, CachyOS, ChimeraOS) with Mesa 26.2+ and Proton (e.g. GE-Proton 11-11) |
+| **OS & Stack** | Linux Gaming Mode (Bazzite, SteamOS, CachyOS, ChimeraOS) with Mesa 26.2+ and Proton (e.g. GE-Proton 11-11 / Proton-CachyOS) |
 | **Loader** | [Decky Loader](https://decky.xyz/) (Python 3.11+, `bash`, `coreutils`) |
 | **Free Space** | At least **6 GiB** in Decky data dir + per-game copies & backups |
 
@@ -85,7 +107,7 @@ Run, manage, and live-tune **DLSS 5 Neural Rendering** ([DLSSNR-AMD](https://git
 > [!TIP]
 > Map `End`, `Home`, or `F6` (in-game toggle) via **Steam Input** to open overlays or test A/B split view during gameplay.
 > Standard launch line for `0.1.2-alpha-hotfix`: `WINEDLLOVERRIDES="dxgi=n,b" %command%`.
-> See [COMPATIBLE_GAMES.md](COMPATIBLE_GAMES.md) for starter A/B presets and community-tested titles — or share your results in [Discussions](https://github.com/5vi5t/decky-neural-rendering/discussions).
+> See [COMPATIBLE_GAMES.md](COMPATIBLE_GAMES.md) for verified photorealism presets and tested games — or share your results in [Discussions](https://github.com/5vi5t/decky-neural-rendering/discussions).
 
 ---
 

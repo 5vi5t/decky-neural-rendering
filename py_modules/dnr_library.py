@@ -27,7 +27,10 @@ UPSCALER_HINTS = {
     'nvngx_dlss.dll', 'libxess.dll', 'libxess_dx11.dll', 'ffx_fsr2_api_x64.dll',
     'ffx_fsr3upscaler_x64.dll', 'amd_fidelityfx_dx12.dll', 'sl.dlss.dll',
 }
-IGNORED_EXE_TOKENS = ('crashreport', 'easyanticheat', 'eac_launcher', 'uninstall', 'setup', 'redist', 'prereq')
+IGNORED_EXE_TOKENS = (
+    'crashreport', 'crashpad', 'crs-handler', 'crs-video', 'errorreporter',
+    'easyanticheat', 'eac_launcher', 'uninstall', 'setup', 'redist', 'prereq',
+)
 SKIP_WALK_DIRS = frozenset({'.git', '__pycache__', 'shadercache', 'paks'})
 
 
@@ -324,23 +327,46 @@ def scan_targets(
                 and path.name.casefold().endswith('-shipping.exe'))
 
     has_unreal = any(unreal(Path(item['exe'])) for item in result)
-    names = {game['name'].casefold(), root.name.casefold() if root else ''}
+    norm = lambda s: re.sub(r'[^a-z0-9]+', '', s.casefold())
+    raw_names = [game['name'], root.name if root else '']
+    names = {s.casefold() for s in raw_names if s}
+    norm_names = {norm(s) for s in raw_names if norm(s)}
+    large_threshold = 5 * 1024 * 1024
 
     def rank(item: dict[str, str]):
         path = Path(item['exe'])
         name = path.name.casefold()
+        rel_parts = (
+            tuple(p.casefold() for p in path.relative_to(root).parts[:-1])
+            if root and root in path.parents else ()
+        )
         is_unreal = unreal(path)
         launcher = not is_unreal and ('launcher' in name or (has_unreal and path.parent == root))
         if launcher:
             item['label'] = 'Launcher'
-        helper = any(token in name for token in ('helper', 'crash', 'unins0', 'updater', 'benchmark'))
+        helper = (
+            any(token in name for token in ('helper', 'crash', 'unins0', 'updater', 'benchmark', 'installer', '7za', '7z.exe'))
+            or any(any(token in part for token in ('crash', 'redist', 'support', 'installer')) for part in rel_parts)
+        )
         shipping = 0 if name.endswith('-win64-shipping.exe') else 1
+        stem_cf = path.stem.casefold()
+        stem_norm = norm(path.stem)
+        exact_name = stem_cf in names or (bool(stem_norm) and stem_norm in norm_names)
+        partial_name = (
+            not exact_name and len(stem_norm) >= 5
+            and any(stem_norm in candidate for candidate in norm_names)
+        )
+        try:
+            is_large = path.stat().st_size >= large_threshold
+        except OSError:
+            is_large = False
         return (
             shipping if is_unreal else 2,
             launcher,
             helper,
             not name.endswith('-shipping.exe'),
-            path.stem.casefold() not in names,
+            0 if exact_name else (1 if partial_name else 2),
+            not is_large,
             path.parent != root,
             item['architecture'] != 'x86_64',
             str(path).casefold(),

@@ -43,7 +43,8 @@ def start_ticks(proc: Path) -> int:
 
 
 HELPER_EXE_WORDS = (
-    'crash', 'launcher', 'setup', 'uninstall', 'prereq', 'anticheat',
+    'crash', 'crs-handler', 'crs-video', 'errorreporter',
+    'launcher', 'setup', 'uninstall', 'prereq', 'anticheat',
     'cef', 'webhelper', 'overlay', 'worker', 'updater', 'helper', 'eos',
 )
 
@@ -387,6 +388,12 @@ class Monitor:
         if others and not (len(primary) == 1 and 'dxgi.dll' in primary[0][2]):
             return {'game': True, 'reason': 'other-exe', 'other': str(others[0][0].relative_to(root))}
         hint = {'candidate': str(alternatives[0].relative_to(root))} if alternatives else {}
+        if len(primary) > 1:
+            # Crash reporters (e.g. PlayStation crs-handler.exe) can map the game EXE
+            # read-only without loading the graphics proxy; disambiguate via dxgi.dll.
+            with_host = [m for m in primary if 'dxgi.dll' in m[2]]
+            if len(with_host) == 1:
+                primary = with_host
         if len(primary) != 1:
             return {**hint, 'reason': 'ambiguous' if primary else 'no-exe'}
         _, started, loaded, pid = primary[0]

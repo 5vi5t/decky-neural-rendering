@@ -1,14 +1,26 @@
-# Community Game Compatibility & Presets
+# Community Game Compatibility & Photorealism Presets
 
 > [!NOTE]
-> This tracker documents **offline single-player Proton games** verified with **Decky Neural Rendering** on **AMD RDNA 4 (Radeon RX 9000 series)** under Linux / Bazzite / SteamOS.
+> This tracker documents **offline single-player Proton games** verified with **Decky Neural Rendering** on **AMD RDNA 4 (Radeon RX 9000 series)** under Linux / SteamOS / Bazzite.
 > **Never use DLSSNR-AMD, OptiScaler, or ReShade in online games or with anti-cheat.**
 
 ## How to contribute a tested game
 
-Tested a game on your RX 9000 setup? Help build this list:
+Tested a game on your RX 9000 setup? Help grow this list:
 - Open a [Game Compatibility Report](https://github.com/5vi5t/decky-neural-rendering/issues/new?template=game_compatibility.yml), **or**
 - Post your screenshots, A/B preset values, and notes in [GitHub Discussions](https://github.com/5vi5t/decky-neural-rendering/discussions).
+
+---
+
+## Verified Games (Tested on AMD Radeon RX 9070 XT)
+
+All entries below were live-tested on **AMD Radeon RX 9070 XT (RADV GFX1201)**, **SteamOS 3.9.10**, **Mesa 26.2.0-devel**, **Proton-CachyOS Latest**, **DLSSNR-AMD `0.1.2-alpha-hotfix`**, at native **1920×1080** with live Diagnostics confirmed active.
+
+| Game | AppID | Route & EXE | GPU Cost (1080p) | Status | Verified Notes & Recommended Profile |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **The Witcher 3: Wild Hunt — Remastered** | `292030` | **OptiScaler** (`bin/x64_dx12/witcher3.exe`) | `3.4 ms` Small · `6.8 ms` Silver Interleaved 3× | ✅ **Works great** (locked 60 FPS) | Enable **FSR 2 / DLSS** in DX12 settings for full-res motion vectors. Set **`NRHookPoint = 0`** in `dlssnr-amd.ini` so the minimap & HUD stay 100% untouched. Use `WINEDLLOVERRIDES="dxgi=n,b" %command% --launcher-skip` (remove `PROTON_USE_OPTISCALER=1` or external OptiScaler symlinks first). |
+| **Marvel's Spider-Man Remastered** | `1817070` | **OptiScaler** (`Spider-Man.exe`) | `5.0 ms` Small · `7.0 ms` Silver Interleaved 3× | ✅ **Works great** (locked 60 FPS) | Full-resolution motion vectors (`VkFormat 83`), clean untouched HUD, works in HDR10. Requires v0.10.1+ for live Diagnostics disambiguation alongside PlayStation's `crs-handler.exe`. |
+| **Red Dead Redemption 2** | `1174180` | **OptiScaler** (`RDR2.exe`) | `4.95 ms` Small · `6.34 ms` Silver Interleaved 3× | ✅ **Works great** (locked 60 FPS) | Set **DX12 + FSR 2 / DLSS** in `system.xml` / graphics settings, and keep **`NRHookPoint = 2`** (Present — `NRHookPoint = 0` skips evaluation in RDR2). Full-res motion vectors (`VkFormat 83`), rock-solid 60 FPS at Ultra 1080p. |
 
 ---
 
@@ -16,26 +28,30 @@ Tested a game on your RX 9000 setup? Help build this list:
 
 | Game type | Recommended route | Why |
 | :--- | :--- | :--- |
-| Modern **x64 DX12 / DX11** with built-in DLSS, FSR, or XeSS | **OptiScaler** *(Auto picks this automatically)* | Uses native game motion vectors for better temporal stability and cleaner detail. |
+| Modern **x64 DX12 / DX11** with built-in DLSS, FSR, or XeSS | **OptiScaler** *(Auto picks this automatically)* | Uses native game motion vectors for better temporal stability, pre-HUD hooking (`NRHookPoint = 0`), and fast multi-pass (`Interleaved`). |
 | **DX10–DX12** games without an upscaler, or **32-bit (x86)** titles | **ReShade** | Uses frame-estimated motion vectors (VORT) via ReShade add-on. |
 | **Unreal Engine** games (`Binaries/Win64/*-Win64-Shipping.exe`) | **Auto** *(plugin detects Shipping EXE automatically)* | Ensures proxy DLLs sit next to the actual game binary instead of the root launcher stub. |
 
 ---
 
-## Community Tested Games
+## Recommended Presets (for A/B Snapshots)
 
-| Game | AppID | Route | Engine | GPU / Stack | Status | Notes & Suggested Starting Profile |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| *Be the first to submit a verified report!* | — | OptiScaler / ReShade | `0.1.2-alpha-hotfix` | RX 9000 · Mesa 26.2+ | — | Submit via [Game Compatibility Report](https://github.com/5vi5t/decky-neural-rendering/issues/new?template=game_compatibility.yml) |
+Save these directly under **Profile & comparison → A/B presets** in the Decky Quick Access Menu and flip live in-game:
 
----
+| Preset name | Model | Scale | Style | Intensity | Local Tone / Detail | Skin Detail | 16-bit History | Best for |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Photoreal Natural** *(verified)* | `CC_SILVER_AARDWOLD` | `1.00` | Natural (`1`) | `1.25` | `1.15` / `1.00` | `0.80` *(Detect Skin ON)* | OFF (`32-bit`) | Maximum photorealism: removes cool haze, adds natural GI bounce & material depth without plastic skin or crushed shadows |
+| **Fast 60fps Small** *(verified)* | `CC_SMALL_FP8_OPTIMIZED` | `1.00` | Natural (`1`) | `1.10` | `1.05` / `0.95` | Match Local | ON (`16-bit`) | Lowest GPU cost (`3.4–5.0 ms` at 1080p) with crisp subtle lighting & detail uplift |
+| **Fast 4K Performance** | `CC_SMALL_FP8_OPTIMIZED` | `0.67` | Standard (`0`) | `0.85` | `1.00` / `1.00` | Match Local | ON (`16-bit`) | Higher FPS headroom on 4K displays paired with in-game upscaler |
 
-## Starter Preset Ideas (for A/B Snapshots)
-
-You can save these directly under **Profile & comparison → A/B presets** in the Decky Quick Access Menu and switch live in-game:
-
-| Preset name | Model | Scale | Style | Intensity | Local Tone / Detail | Best for |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Subtle Clarity** | `CC_SMALL_FP8_OPTIMIZED` | `1.00` | Natural | `0.60` | `0.80` / `0.90` | Clean lighting & micro-detail lift with minimal look change |
-| **Cinematic Boost** | `CC_SILVER_AARDWOLD_OPTIMIZED` | `0.75` | Cinematic | `1.00` | `1.00` / `1.00` | Stronger neural relighting at 1440p / 4K with lower GPU cost |
-| **Fast 4K Performance** | `CC_SMALL_FP8_OPTIMIZED` | `0.67` | Standard | `0.85` | `1.00` / `1.00` | Higher FPS target on 4K displays paired with in-game upscaler |
+> [!TIP]
+> **Pro photorealism tuning (`0.1.2-alpha-hotfix`):** for dramatically stronger global illumination at nearly 1-pass GPU cost (`~6.8–7.0 ms` on RX 9070 XT at 1080p), enable **Interleaved 3-pass** + halo suppression in `dlssnr-amd.ini` under `[RenoDX]` (requires motion vectors on the OptiScaler route):
+> ```ini
+> NRHookPoint = 0
+> NRPassesMode = fast
+> NRFastMethod = 0
+> NRFastInterleavedPasses = 3
+> NRLookMode = 1
+> NRLookStrength = 1.10
+> NRLookHalo = 0.45
+> ```

@@ -246,3 +246,66 @@ class AuditFixesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.plugin.get_steam_launch('42'))['account'], '7')
         await self.plugin.set_steam_launch('42', '7', None)
         self.assertIsNone(await self.plugin.get_steam_launch('42'))
+
+    def test_aaa_target_ranking_ignores_crash_reporters_and_small_stubs(self):
+        """Real-world regression: Cyberpunk (CrashReporter/7za), Spider-Man (crs-handler), RDR2 (PlayRDR2)."""
+        from py_modules import dnr_library
+        pe64 = bytearray(128)
+        pe64[:2] = b'MZ'
+        pe64[60] = 80
+        pe64[80:86] = b'PE\0\0' + (0x8664).to_bytes(2, 'little')
+        # Case 1: Cyberpunk 2077 with CrashReporter/7za.exe and REDEngineErrorReporter.exe
+        cp = self.home / 'Cyberpunk 2077'
+        (cp / 'bin/x64/CrashReporter').mkdir(parents=True)
+        (cp / 'bin/x64/CrashReporter/7za.exe').write_bytes(pe64)
+        (cp / 'bin/x64/REDEngineErrorReporter.exe').write_bytes(pe64)
+        (cp / 'bin/x64/Cyberpunk2077.exe').write_bytes(pe64)
+        (cp / 'REDprelauncher.exe').write_bytes(pe64)
+        cp_targets = dnr_library.scan_targets({'appid': '1091500', 'name': 'Cyberpunk 2077', 'install_dir': str(cp)}, self.home, None, None)
+        self.assertEqual(Path(cp_targets[0]['exe']).name, 'Cyberpunk2077.exe')
+        self.assertEqual(cp_targets[0].get('label'), 'Recommended')
+        # Case 2: Spider-Man Remastered with PlayStation crs-handler.exe
+        sm = self.home / "Marvel's Spider-Man Remastered"
+        sm.mkdir()
+        (sm / 'crs-handler.exe').write_bytes(pe64)
+        (sm / 'crs-video.exe').write_bytes(pe64)
+        (sm / 'Spider-Man.exe').write_bytes(pe64)
+        sm_targets = dnr_library.scan_targets({'appid': '1817070', 'name': "Marvel's Spider-Man Remastered", 'install_dir': str(sm)}, self.home, None, None)
+        self.assertEqual(Path(sm_targets[0]['exe']).name, 'Spider-Man.exe')
+        self.assertEqual(sm_targets[0].get('label'), 'Recommended')
+
+    def test_runtime_disambiguates_crash_reporter_mapping_game_exe(self):
+        """Real-world regression: crs-handler.exe mapping Spider-Man.exe without dxgi.dll must not return ambiguous."""
+        from py_modules import dnr_runtime
+        dxgi = self.game / 'dxgi.dll'
+        addon = self.game / 'OptiScaler/plugins/dlssnr-amd.asi'
+        addon.parent.mkdir(parents=True, exist_ok=True)
+        dxgi.write_bytes(b'proxy')
+        addon.write_bytes(b'asi')
+        log = self.game / 'dlssnr-amd.log'
+        log.write_text(
+            '[nr] dlssnr-amd.asi 0.1.2-alpha-hotfix loaded by S:\\Game\\dxgi.dll\n'
+            '[nr] CC_SILVER_AARDWOLD serving; 1 runtimes, 0 parked\n'
+            '[nr] last 10 s: 120 evaluations ran NR, 0 passed the frame through (running now)\n'
+        )
+        record = {
+            'appid': '1817070',
+            'exe': str(self.exe),
+            'directory': str(self.game),
+            'mode': 'OptiScaler',
+            'architecture': 'x86_64',
+            'files': [
+                {'path': 'dxgi.dll', 'sha256': D.sha256(dxgi)},
+                {'path': 'OptiScaler/plugins/dlssnr-amd.asi', 'sha256': D.sha256(addon)},
+            ],
+        }
+        now = __import__('time').time()
+        fake_matches = [
+            (self.exe.resolve(), now - 30, {'dxgi.dll', 'OptiScaler/plugins/dlssnr-amd.asi'}, '1001'),
+            (self.exe.resolve(), now - 29, set(), '1002'),  # crs-handler.exe mapping game binary only
+        ]
+        mon = dnr_runtime.Monitor()
+        with patch.object(dnr_runtime, '_processes_with_pid', return_value=iter(fake_matches)):
+            res = mon.inspect(record)
+        self.assertTrue(res.get('active'))
+        self.assertEqual(res.get('model'), 'CC_SILVER_AARDWOLD')
