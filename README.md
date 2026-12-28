@@ -6,6 +6,12 @@ Install and tune [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) once,
 
 Experimental · Linux / Proton. Use recent RADV/Mesa and Proton per upstream, Python 3, bash and coreutils. Allow 6 GB of free working space plus game copies and backups. Never use online or with anti-cheat. Back up saves first.
 
+## 0.10.0 · what's new
+
+- **Reliability & data safety:** fixed `dlssnr-amd.ini` line corruption on empty key values, UTF-8 BOM handling and `-0.0` normalization; added fallback for filesystems without hard links (exFAT/FAT32/FUSE) plus `fsync` on atomic writes; isolated corrupt JSON records so one broken file cannot block startup or the library; preserved edited host INI originals across mode switches; fixed `Retry Steam only` for removed outside non-Steam shortcuts; bounded UI operation reconciliation and `Game running: No` status.
+- **Performance & storage hygiene:** single-pass verified streaming copies on game attachment, single `os.walk` target scan, persistent verified base models cache, thread-safe per-game runtime monitor with > 1 MiB log support and PID/log caching, receipt rotation, automatic cleanup of orphaned temp directories and obsolete backups, and structured logging via `decky.logger`.
+- **Gaming Mode UX:** cancellable engine installs, one-click A/B presets (with server-side storage, delete and Undo), safe custom Steam launch merge preview, collapsible full SHA-256 hashes, compact control descriptions, expandable section indicators, disk-space and RDNA 4 GPU checks, and fuller Russian/English localization. See [docs/AUDIT.md](docs/AUDIT.md) for the full technical summary.
+
 ## 0.9.2 · before upgrading
 
 - Already confirmed your backups in 0.9.0? No need to reconnect. At startup, or when you open the game after remounting its drive, the plugin fills in missing comparison values only if the INI still matches its recorded SHA-256. It updates the plugin’s record, not your game files. Later changes to Local Tone in the game won’t block an Intensity adjustment in Decky.
