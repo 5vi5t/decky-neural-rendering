@@ -38,6 +38,8 @@ Captured directly in SteamOS Gaming Mode on **AMD Radeon RX 9070 XT (Mesa 26.2, 
 | Live Decky QAM over Spider-Man Remastered | Red Dead Redemption 2 (`NR off \| NR on`) |
 | :---: | :---: |
 | ![Decky Neural Rendering QAM live diagnostics](assets/qam-live.jpg) | ![Red Dead Redemption 2 photorealism split](assets/rdr2-split.jpg) |
+| **Mafia: Definitive Edition — Cutscene (`ReShade + VORT · DX11`)** | **Mafia: Definitive Edition — Street (`ReShade + VORT · 6.46 ms`)** |
+| ![Mafia Definitive Edition cutscene face split](assets/mafia-cutscene-split.jpg) | ![Mafia Definitive Edition street split](assets/mafia-street-split.jpg) |
 | **Spider-Man Remastered (`NR off \| NR on`)** | **The Witcher 3 DX12 (`Photoreal Natural · NRHookPoint = 0`)** |
 | ![Spider-Man Remastered photorealism split](assets/spiderman-split.jpg) | ![The Witcher 3 DX12 daytime photorealism](assets/witcher3-split.jpg) |
 
